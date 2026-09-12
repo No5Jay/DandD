@@ -1,0 +1,292 @@
+// Abstraction sur le stockage : Firebase (Firestore + Auth anonyme) si un
+// projet est configuré, sinon repli local (mono-joueur) via localStorage.
+// L'interface (les méthodes ci-dessous) est identique à la version Claude
+// Artifact : aucun autre fichier du site n'a besoin de changer.
+const Backend = {
+  mode: 'local', // 'remote' | 'local'
+  db: null,
+  auth: null,
+  uid: null,
+  _presenceTimer: null,
+  _peers: [],
+
+  async init() {
+    try {
+      const hasConfig = typeof window.FIREBASE_CONFIG !== 'undefined' && window.FIREBASE_CONFIG.apiKey && window.FIREBASE_CONFIG.apiKey !== 'REPLACE_ME';
+      if (!hasConfig || typeof firebase === 'undefined') {
+        this.mode = 'local';
+        return this.mode;
+      }
+      firebase.initializeApp(window.FIREBASE_CONFIG);
+      this.auth = firebase.auth();
+      this.db = firebase.firestore();
+      this.uid = await new Promise((resolve, reject) => {
+        const unsub = this.auth.onAuthStateChanged(user => {
+          if (user) { unsub(); resolve(user.uid); }
+        }, reject);
+        this.auth.signInAnonymously().catch(reject);
+      });
+      this.mode = 'remote';
+    } catch (e) {
+      console.error('Connexion Firebase impossible, repli local :', e);
+      this.mode = 'local';
+    }
+    return this.mode;
+  },
+
+  // ---------- Campagnes ----------
+  async createCampaign(name, dmPseudo) {
+    const code = genCampaignCode();
+    const campaign = { code, name, dm: dmPseudo, createdAt: Date.now() };
+    if (this.mode === 'remote') {
+      await this.db.collection('campaigns').doc(code).set(campaign);
+    } else {
+      const all = LS.get('local_campaigns', {});
+      all[code] = campaign;
+      LS.set('local_campaigns', all);
+    }
+    return campaign;
+  },
+
+  async getCampaign(code) {
+    if (this.mode === 'remote') {
+      const snap = await this.db.collection('campaigns').doc(code).get();
+      return snap.exists ? snap.data() : null;
+    } else {
+      const all = LS.get('local_campaigns', {});
+      return all[code] || null;
+    }
+  },
+
+  // ---------- Personnages ----------
+  async saveCharacter(char) {
+    char.updatedAt = Date.now();
+    if (this.mode === 'remote') {
+      await this.db.collection('characters').doc(char.id).set(char);
+    } else {
+      const all = LS.get('local_characters', {});
+      all[char.id] = char;
+      LS.set('local_characters', all);
+    }
+    return char;
+  },
+
+  async deleteCharacter(id) {
+    if (this.mode === 'remote') {
+      await this.db.collection('characters').doc(id).delete();
+    } else {
+      const all = LS.get('local_characters', {});
+      delete all[id];
+      LS.set('local_characters', all);
+    }
+  },
+
+  subscribeCharacters(code, cb) {
+    if (this.mode === 'remote') {
+      return this.db.collection('characters').where('codes', 'array-contains', code).onSnapshot(
+        snap => cb(snap.docs.map(d => normalizeCharacter(d.data()))),
+        () => cb([])
+      );
+    } else {
+      const all = LS.get('local_characters', {});
+      cb(Object.values(all).map(normalizeCharacter).filter(c => (c.codes || []).includes(code)));
+      return () => { };
+    }
+  },
+
+  subscribeMyCharacters(pseudo, cb) {
+    if (this.mode === 'remote') {
+      return this.db.collection('characters').where('owner', '==', pseudo).onSnapshot(
+        snap => cb(snap.docs.map(d => normalizeCharacter(d.data()))),
+        () => cb([])
+      );
+    } else {
+      const all = LS.get('local_characters', {});
+      cb(Object.values(all).map(normalizeCharacter).filter(c => c.owner === pseudo));
+      return () => { };
+    }
+  },
+
+  async addCharacterToTable(characterId, code) {
+    if (this.mode === 'remote') {
+      await this.db.collection('characters').doc(characterId).update({
+        codes: firebase.firestore.FieldValue.arrayUnion(code)
+      });
+    } else {
+      const all = LS.get('local_characters', {});
+      const c = all[characterId];
+      if (!c) return;
+      c.codes = c.codes || [];
+      if (!c.codes.includes(code)) c.codes.push(code);
+      LS.set('local_characters', all);
+    }
+  },
+
+  subscribeCharacter(id, cb) {
+    if (this.mode === 'remote') {
+      return this.db.collection('characters').doc(id).onSnapshot(
+        snap => cb(snap.exists ? normalizeCharacter(snap.data()) : null),
+        () => cb(null)
+      );
+    } else {
+      const all = LS.get('local_characters', {});
+      cb(all[id] ? normalizeCharacter(all[id]) : null);
+      return () => { };
+    }
+  },
+
+  // ---------- Carte de combat (doc unique par campagne) ----------
+  async getMap(code) {
+    if (this.mode === 'remote') {
+      const snap = await this.db.collection('maps').doc(code).get();
+      return snap.exists ? snap.data() : null;
+    } else {
+      const all = LS.get('local_maps', {});
+      return all[code] || null;
+    }
+  },
+
+  async ensureMap(code) {
+    const existing = await this.getMap(code);
+    if (existing) return existing;
+    const blank = { cols: 16, rows: 10, props: {}, tokens: {} };
+    if (this.mode === 'remote') {
+      await this.db.collection('maps').doc(code).set(blank);
+    } else {
+      const all = LS.get('local_maps', {});
+      all[code] = blank;
+      LS.set('local_maps', all);
+    }
+    return blank;
+  },
+
+  subscribeMap(code, cb) {
+    if (this.mode === 'remote') {
+      return this.db.collection('maps').doc(code).onSnapshot(
+        snap => cb(snap.exists ? snap.data() : null),
+        () => cb(null)
+      );
+    } else {
+      const all = LS.get('local_maps', {});
+      cb(all[code] || null);
+      return () => { };
+    }
+  },
+
+  // Fusion sûre pour des déplacements concurrents : on cible directement
+  // les chemins imbriqués (Firestore ne fusionne pas les objets en
+  // profondeur via update(), seulement des chemins "a.b.c" explicites).
+  async patchMap(code, patch) {
+    if (this.mode === 'remote') {
+      const flat = {};
+      for (const [topKey, obj] of Object.entries(patch)) {
+        for (const [itemId, fields] of Object.entries(obj)) {
+          for (const [field, val] of Object.entries(fields)) {
+            flat[`${topKey}.${itemId}.${field}`] = val;
+          }
+        }
+      }
+      await this.db.collection('maps').doc(code).update(flat);
+    } else {
+      const all = LS.get('local_maps', {});
+      all[code] = deepMerge(all[code] || { cols: 16, rows: 10, props: {}, tokens: {} }, patch);
+      LS.set('local_maps', all);
+    }
+  },
+
+  async removeMapItem(code, kind, id) {
+    if (this.mode === 'remote') {
+      await this.db.collection('maps').doc(code).update({
+        [`${kind}.${id}`]: firebase.firestore.FieldValue.delete()
+      });
+    } else {
+      const all = LS.get('local_maps', {});
+      const map = all[code];
+      if (!map || !map[kind] || !(id in map[kind])) return;
+      delete map[kind][id];
+      LS.set('local_maps', all);
+    }
+  },
+
+  async clearMap(code) {
+    if (this.mode === 'remote') {
+      const snap = await this.db.collection('maps').doc(code).get();
+      const data = snap.exists ? snap.data() : {};
+      await this.db.collection('maps').doc(code).set({ cols: data.cols || 16, rows: data.rows || 10, props: {}, tokens: {} });
+    } else {
+      const all = LS.get('local_maps', {});
+      const prev = all[code] || {};
+      all[code] = { cols: prev.cols || 16, rows: prev.rows || 10, props: {}, tokens: {} };
+      LS.set('local_maps', all);
+    }
+  },
+
+  // ---------- Jets de dés (un document par jet, requête par code) ----------
+  async pushRoll(code, roll) {
+    if (this.mode === 'remote') {
+      await this.db.collection('rolls').doc(roll.id).set({ ...roll, code });
+    } else {
+      const all = LS.get('local_rolls', {});
+      all[code] = all[code] || {};
+      all[code][roll.id] = roll;
+      LS.set('local_rolls', all);
+    }
+  },
+
+  subscribeRolls(code, cb) {
+    if (this.mode === 'remote') {
+      // Pas de orderBy ici : évite d'imposer un index composite Firestore.
+      // On trie côté client, largement suffisant pour ce volume.
+      return this.db.collection('rolls').where('code', '==', code).onSnapshot(
+        snap => cb(snap.docs.map(d => d.data()).sort((a, b) => b.ts - a.ts)),
+        () => cb([])
+      );
+    } else {
+      const all = LS.get('local_rolls', {});
+      cb(Object.values(all[code] || {}).sort((a, b) => b.ts - a.ts));
+      return () => { };
+    }
+  },
+
+  // ---------- "Live" (présence + relais instantané des jets) ----------
+  // Pas de canal pub/sub séparé ici : on s'appuie sur les docChanges de
+  // Firestore pour repérer les jets tout juste ajoutés par les autres.
+  emitRoll() { /* inutile avec Firestore : pushRoll suffit, voir onRoll */ },
+
+  onRoll(handler) {
+    if (this.mode !== 'remote') return () => { };
+    const code = AppState.campaign && AppState.campaign.code;
+    if (!code) return () => { };
+    let ready = false;
+    return this.db.collection('rolls').where('code', '==', code).onSnapshot(snap => {
+      if (!ready) { ready = true; return; } // ignore le lot initial à l'abonnement
+      snap.docChanges().forEach(change => {
+        if (change.type === 'added' && change.doc.data().pseudo !== AppState.pseudo) {
+          handler(change.doc.data());
+        }
+      });
+    });
+  },
+
+  setPresence(patch) {
+    if (this.mode !== 'remote' || !this.uid) return;
+    const write = () => this.db.collection('presence').doc(this.uid).set({ ...patch, uid: this.uid, updatedAt: Date.now() });
+    write();
+    if (this._presenceTimer) clearInterval(this._presenceTimer);
+    this._presenceTimer = setInterval(write, 20000);
+  },
+
+  onPeers(handler) {
+    if (this.mode !== 'remote') return () => { };
+    return this.db.collection('presence').onSnapshot(snap => {
+      this._peers = snap.docs.map(d => d.data());
+      handler();
+    });
+  },
+
+  peers() {
+    if (this.mode !== 'remote') return [];
+    const cutoff = Date.now() - 45000;
+    return this._peers.filter(p => p.updatedAt > cutoff).map(p => ({ presence: p }));
+  }
+};

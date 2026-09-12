@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Forge & Grimoire</title>
+  <meta name="description" content="Fiches de personnages D&D 5e, jets de dés partagés et campagnes entre amis" />
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app"></div>
+
+  <!-- Firebase (SDK "compat", pas de build nécessaire) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="firebase-config.js"></script>
+
+  <script src="util.js"></script>
+  <script src="data.js"></script>
+  <script src="character.js"></script>
+  <script src="backend.js"></script>
+  <script src="dice.js"></script>
+  <script src="map.js"></script>
+  <script src="wizard.js"></script>
+  <script src="editor.js"></script>
+  <script src="sheet.js"></script>
+  <script src="app.js"></script>
+  <script>
+    function spawnEmber() {
+      const e = document.createElement('div');
+      e.className = 'ember';
+      e.style.left = Math.random() * 100 + 'vw';
+      e.style.animationDuration = (5 + Math.random() * 5) + 's';
+      e.style.opacity = String(0.4 + Math.random() * 0.5);
+      document.body.appendChild(e);
+      setTimeout(() => e.remove(), 11000);
+    }
+    setInterval(spawnEmber, 900);
+    for (let i = 0; i < 6; i++) setTimeout(spawnEmber, i * 300);
+  </script>
+</body>
+</html>
