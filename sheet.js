@@ -109,7 +109,7 @@ const Sheet = {
     const top = el('div', { class: 'stat-row' });
     top.appendChild(this.statBox('CA', d.ac, owner ? () => this.editAC() : null));
     top.appendChild(this.statBox('Initiative', fmtMod(d.initiative), owner ? () => this.quickRoll('Initiative', d.initiative) : null));
-    top.appendChild(this.statBox('Vitesse', `${c.speed}m`));
+    top.appendChild(this.statBox('Vitesse', fmtMeters(c.speed)));
     top.appendChild(this.statBox('Bonus maîtrise', fmtMod(d.profBonus)));
     top.appendChild(this.statBox('Perception passive', d.passivePerception));
     top.appendChild(this.hpBox(c, owner));

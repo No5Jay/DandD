@@ -43,7 +43,8 @@ const Editor = {
     const input = el('input', { type: 'number', class: 'text-input', value: String(value) });
     if (opts.min !== undefined) input.min = opts.min;
     if (opts.max !== undefined) input.max = opts.max;
-    input.addEventListener('input', () => onChange(input.value === '' ? 0 : parseInt(input.value)));
+    if (opts.step !== undefined) input.step = opts.step;
+    input.addEventListener('input', () => onChange(input.value === '' ? 0 : (opts.step ? parseFloat(input.value) : parseInt(input.value))));
     return el('label', {}, [label, input]);
   },
 
@@ -97,7 +98,7 @@ const Editor = {
   combatFields() {
     const d = this.data;
     const grid = el('div', { class: 'editor-grid' });
-    grid.appendChild(this.numberField('Vitesse (m)', d.speed, v => d.speed = v));
+    grid.appendChild(this.numberField('Vitesse (m)', speedInMeters(d.speed), v => d.speed = v, { step: 0.5, min: 0 }));
     grid.appendChild(this.numberField('PV maximum', d.hp.max, v => d.hp.max = Math.max(1, v)));
     grid.appendChild(this.numberField('PV actuels', d.hp.current, v => d.hp.current = v));
     grid.appendChild(this.numberField('PV temporaires', d.hp.temp, v => d.hp.temp = Math.max(0, v)));

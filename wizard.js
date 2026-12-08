@@ -72,7 +72,7 @@ const Wizard = {
     for (const r of DATA.races) {
       const card = el('div', { class: 'pick-card' + (this.draft.raceIndex === r.index ? ' selected' : '') }, [
         el('div', { class: 'pick-title' }, r.name),
-        el('div', { class: 'pick-sub' }, `Vitesse ${r.speed}m · ${r.size}`)
+        el('div', { class: 'pick-sub' }, `Vitesse ${fmtMeters(r.speed)} · ${r.size}`)
       ]);
       card.addEventListener('click', () => { this.draft.raceIndex = r.index; this.draft.subraceIndex = null; this.render(); });
       grid.appendChild(card);

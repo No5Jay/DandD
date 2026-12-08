@@ -93,3 +93,11 @@ function deepMerge(target, patch) {
   }
   return target;
 }
+
+// Les races du SRD donnent la vitesse en pieds (25, 30). Le site affiche des
+// mètres : 5 pieds = 1,5 m. Une valeur ≥ 15 est forcément en pieds.
+function speedInMeters(v) {
+  const n = Number(v) || 0;
+  return n >= 15 ? Math.round(n / 5 * 1.5 * 10) / 10 : n;
+}
+function fmtMeters(v) { return String(speedInMeters(v)).replace('.', ',') + ' m'; }

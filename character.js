@@ -80,7 +80,7 @@ function buildCharacterFromDraft(draft) {
     abilities,
     hp: { max: hpMax, current: hpMax, temp: 0 },
     hitDiceTotal: 1, hitDiceUsed: 0,
-    speed: combo.speed,
+    speed: speedInMeters(combo.speed),
     inspiration: false,
     manualAC: null,
     equippedArmorIndex: null, equippedShieldEquipped: false,
@@ -116,7 +116,7 @@ function blankCharacter(codes, owner) {
     abilities: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
     hp: { max: 10, current: 10, temp: 0 },
     hitDiceTotal: 1, hitDiceUsed: 0,
-    speed: 30,
+    speed: 9,
     inspiration: false,
     manualAC: 10,
     equippedArmorIndex: null, equippedShieldEquipped: false,
@@ -166,6 +166,7 @@ function normalizeCharacter(charIn) {
   if (!char.items) char.items = [];
   if (!char.spellsPrepared) char.spellsPrepared = [];
   if (!char.codes) char.codes = char.code ? [char.code] : [];
+  char.speed = speedInMeters(char.speed);
   return char;
 }
 
