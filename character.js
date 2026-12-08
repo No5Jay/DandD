@@ -160,6 +160,10 @@ function normalizeCharacter(charIn) {
   if (!char.asiLevelsApplied) char.asiLevelsApplied = [];
   if (!char.spellSlotsUsed) char.spellSlotsUsed = {};
   if (!char.spellsKnown) char.spellsKnown = [];
+  if (!char.customFeatures) char.customFeatures = [];
+  if (!char.soul) char.soul = { name: '', desc: '' };
+  if (!char.buffs) char.buffs = [];
+  if (!char.items) char.items = [];
   if (!char.spellsPrepared) char.spellsPrepared = [];
   if (!char.codes) char.codes = char.code ? [char.code] : [];
   return char;
@@ -257,7 +261,10 @@ function derivedStats(char) {
     skills: computeSkills(char),
     saves: computeSaves(char),
     spellcasting: computeSpellcasting(char),
-    features: classFeaturesUpTo(char.classIndex, char.subclassIndex, char.level)
+    features: classFeaturesUpTo(char.classIndex, char.subclassIndex, char.level).concat(
+      (char.customFeatures || []).filter(f => f.level <= char.level)
+        .map(f => ({ name: f.name, desc: f.desc, source: f.source, level: f.level, customId: f.id }))
+    )
   };
 }
 

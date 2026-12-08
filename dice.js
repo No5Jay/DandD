@@ -1,6 +1,22 @@
 // Plateau de dés : lancer, animation, diffusion en direct (room) + historique (db)
 const DICE_SET = [2, 4, 6, 8, 10, 12, 16, 20, 30, 100];
 
+// Calcule un jet (avantage/désavantage seulement pour 1d20)
+function computeRoll(count, sides, modifier, mode) {
+  let results, total, natRoll = null;
+  if (sides === 20 && mode !== 'normal' && count === 1) {
+    const a = rollDie(20), b = rollDie(20);
+    natRoll = mode === 'advantage' ? Math.max(a, b) : Math.min(a, b);
+    results = [a, b];
+    total = natRoll + modifier;
+  } else {
+    results = rollNdX(count, sides);
+    total = results.reduce((x, y) => x + y, 0) + modifier;
+    if (sides === 20 && count === 1) natRoll = results[0];
+  }
+  return { results, total, natRoll };
+}
+
 const DiceTray = {
   open: false,
   count: 1,
@@ -8,6 +24,7 @@ const DiceTray = {
   modifier: 0,
   mode: 'normal', // normal | advantage | disadvantage
   label: '',
+  secret: false, // MJ uniquement : le jet n'est montré à personne d'autre
   unsubRolls: null,
   unsubLive: null,
   feed: [],
@@ -54,7 +71,8 @@ const DiceTray = {
     const fab = el('button', { class: 'dice-fab', onclick: () => this.toggle() }, this.diceIcon(this.sides));
     this.root.appendChild(fab);
 
-    const panel = el('div', { class: 'dice-panel' + (this.open ? ' open' : '') });
+    const gm = isGameMaster(AppState.pseudo);
+    const panel = el('div', { class: 'dice-panel' + (this.open ? ' open' : '') + (gm && this.secret ? ' secret-mode' : '') });
 
     panel.appendChild(el('div', { class: 'dice-panel-head' }, [
       el('span', {}, '🎲 Table de jets'),
@@ -96,7 +114,14 @@ const DiceTray = {
       panel.appendChild(advRow);
     }
 
-    const rollBtn = el('button', { class: 'btn btn-primary roll-btn', onclick: () => this.performRoll() }, `Lancer ${this.count}d${this.sides}${this.modifier ? fmtMod(this.modifier) : ''}`);
+    if (gm) {
+      panel.appendChild(el('button', {
+        class: 'secret-toggle' + (this.secret ? ' on' : ''),
+        onclick: () => { this.secret = !this.secret; this.render(); }
+      }, this.secret ? '🔒 Jet secret : ACTIVÉ — les joueurs ne verront rien' : '🔓 Jet visible par la table (clique pour passer en secret)'));
+    }
+
+    const rollBtn = el('button', { class: 'btn btn-primary roll-btn', onclick: () => this.performRoll() }, `${gm && this.secret ? '🔒 Lancer en secret' : 'Lancer'} ${this.count}d${this.sides}${this.modifier ? fmtMod(this.modifier) : ''}`);
     panel.appendChild(rollBtn);
 
     panel.appendChild(el('div', { class: 'dice-stage', id: 'dice-stage' }));
@@ -113,17 +138,8 @@ const DiceTray = {
   },
 
   async performRoll() {
-    let results, total, sides = this.sides, count = this.count, natRoll = null;
-    if (sides === 20 && this.mode !== 'normal' && count === 1) {
-      const a = rollDie(20), b = rollDie(20);
-      natRoll = this.mode === 'advantage' ? Math.max(a, b) : Math.min(a, b);
-      results = [a, b];
-      total = natRoll + this.modifier;
-    } else {
-      results = rollNdX(count, sides);
-      total = results.reduce((a, b) => a + b, 0) + this.modifier;
-      if (sides === 20 && count === 1) natRoll = results[0];
-    }
+    const sides = this.sides, count = this.count;
+    const { results, total, natRoll } = computeRoll(count, sides, this.modifier, this.mode);
 
     const char = AppState.currentCharacter;
     const payload = {
@@ -143,6 +159,11 @@ const DiceTray = {
   },
 
   async broadcastRoll(payload) {
+    // Jet secret du MJ : on le garde pour lui, rien n'est envoyé à la table
+    if (this.secret && isGameMaster(AppState.pseudo)) {
+      await SecretDice.save(payload);
+      return;
+    }
     Backend.emitRoll(payload);
     await Backend.pushRoll(AppState.campaign.code, payload);
     if (Backend.mode === 'local') {
@@ -263,11 +284,119 @@ const DiceTray = {
   }
 };
 
-function renderRollFeedInto(host, feed, limit) {
+// ---------- Dés secrets du MJ ----------
+const SecretDice = {
+  feed: [],
+  unsub: null,
+  count: 1, sides: 20, modifier: 0, mode: 'normal', label: '',
+
+  start() {
+    if (this.unsub) return;
+    this.unsub = Backend.subscribeSecretRolls(AppState.pseudo, list => {
+      this.feed = list;
+      this.refreshViews();
+    });
+  },
+
+  stop() {
+    if (this.unsub) { this.unsub(); this.unsub = null; }
+    this.feed = [];
+  },
+
+  // Met à jour tous les historiques de jets secrets affichés à l'écran
+  refreshViews() {
+    document.querySelectorAll('[data-secret-feed]').forEach(host => renderRollFeedInto(host, this.feed, 50, 'Aucun jet secret pour le moment.'));
+  },
+
+  async save(payload) {
+    await Backend.pushSecretRoll({ ...payload, secret: true, dm: AppState.pseudo });
+    if (Backend.mode === 'local') { this.stop(); this.start(); }
+  },
+
+  // Petit plateau de dés autonome pour l'Antre du MJ
+  renderPanel(host) {
+    host.innerHTML = '';
+    const panel = el('div', { class: 'secret-panel' });
+    panel.appendChild(el('h3', {}, '🔒 Dés secrets'));
+    panel.appendChild(el('p', { class: 'muted' }, 'Ces jets restent entre toi et les dés : aucun joueur ne les voit.'));
+
+    const grid = el('div', { class: 'dice-grid' });
+    for (const s of DICE_SET) {
+      grid.appendChild(el('button', {
+        class: 'die-btn' + (this.sides === s ? ' active' : ''),
+        onclick: () => { this.sides = s; this.mode = 'normal'; this.renderPanel(host); }
+      }, `d${s}`));
+    }
+    panel.appendChild(grid);
+
+    const countInput = el('input', { type: 'number', min: '1', max: '20', value: this.count, class: 'dice-num' });
+    countInput.addEventListener('input', e => { this.count = Math.max(1, Math.min(20, parseInt(e.target.value) || 1)); rollBtn.textContent = this.btnLabel(); });
+    const modInput = el('input', { type: 'number', value: this.modifier, class: 'dice-num' });
+    modInput.addEventListener('input', e => { this.modifier = parseInt(e.target.value) || 0; rollBtn.textContent = this.btnLabel(); });
+    const labelInput = el('input', { type: 'text', placeholder: 'Raison du jet (ex : Discrétion du gobelin)', class: 'dice-label-input', value: this.label });
+    labelInput.addEventListener('input', e => this.label = e.target.value);
+    panel.appendChild(el('div', { class: 'dice-controls' }, [
+      el('label', {}, ['Nombre de dés', countInput]),
+      el('label', {}, ['Modificateur', modInput])
+    ]));
+    panel.appendChild(labelInput);
+
+    if (this.sides === 20) {
+      const advRow = el('div', { class: 'adv-row' });
+      for (const m of [['normal', 'Normal'], ['advantage', 'Avantage'], ['disadvantage', 'Désavantage']]) {
+        advRow.appendChild(el('button', {
+          class: 'adv-btn' + (this.mode === m[0] ? ' active' : ''),
+          onclick: () => { this.mode = m[0]; this.renderPanel(host); }
+        }, m[1]));
+      }
+      panel.appendChild(advRow);
+    }
+
+    const stage = el('div', { class: 'dice-stage' });
+    const rollBtn = el('button', { class: 'btn btn-primary roll-btn', onclick: () => this.roll(stage) }, this.btnLabel());
+    panel.appendChild(rollBtn);
+    panel.appendChild(stage);
+
+    panel.appendChild(el('div', { class: 'feed-title' }, 'Mes derniers jets secrets'));
+    const feed = el('div', { class: 'dice-feed', 'data-secret-feed': '1' });
+    panel.appendChild(feed);
+    host.appendChild(panel);
+    renderRollFeedInto(feed, this.feed, 50, 'Aucun jet secret pour le moment.');
+  },
+
+  btnLabel() {
+    return `🔒 Lancer en secret ${this.count}d${this.sides}${this.modifier ? fmtMod(this.modifier) : ''}`;
+  },
+
+  async roll(stage) {
+    const { results, total, natRoll } = computeRoll(this.count, this.sides, this.modifier, this.mode);
+    const payload = {
+      id: uid(), code: AppState.campaign ? AppState.campaign.code : null,
+      pseudo: AppState.pseudo, color: colorForPseudo(AppState.pseudo), characterName: null,
+      label: this.label || null, sides: this.sides, count: this.count, modifier: this.modifier, mode: this.mode,
+      results, total, natRoll, ts: Date.now()
+    };
+    const cls = natRoll === 20 ? ' crit' : (natRoll === 1 ? ' fumble' : '');
+    const anim = el('div', { class: 'roll-anim' + cls });
+    const die = el('div', { class: 'die-spin' }, `d${payload.sides}`);
+    const resultLine = el('div', { class: 'roll-anim-result' });
+    anim.appendChild(die); anim.appendChild(resultLine);
+    stage.innerHTML = '';
+    stage.appendChild(anim);
+    setTimeout(() => {
+      die.classList.add('settled');
+      const detail = payload.count > 1 || results.length > 1 ? `(${results.join(', ')})` : '';
+      resultLine.innerHTML = `<b>${total}</b> <span class="roll-detail">${payload.count}d${payload.sides}${payload.modifier ? fmtMod(payload.modifier) : ''} ${detail}</span>`;
+    }, 700);
+    await this.save(payload);
+  }
+};
+
+function renderRollFeedInto(host, feed, limit, emptyText) {
   if (!host) return;
   host.innerHTML = '';
   if (!feed.length) {
-    host.appendChild(el('div', { class: 'feed-empty' }, 'Aucun jet pour le moment. Lancez les dés !'));
+    host.appendChild(el('div', { class: 'feed-empty' }, emptyText || 'Aucun jet pour le moment. Lancez les dés !'));
     return;
   }
   for (const r of feed.slice(0, limit)) {

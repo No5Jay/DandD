@@ -68,6 +68,11 @@ const App = {
   enterCampaign(camp) {
     AppState.campaign = camp;
     AppState.view = 'table';
+    if (isGameMaster(AppState.pseudo)) {
+      const recent = LS.get('dm_recent_tables', []).filter(c => c !== camp.code);
+      recent.unshift(camp.code);
+      LS.set('dm_recent_tables', recent.slice(0, 12));
+    }
     this.mapOpen = false;
     Backend.setPresence({ pseudo: AppState.pseudo, code: camp.code, color: colorForPseudo(AppState.pseudo) });
     this.renderShell();
@@ -90,10 +95,13 @@ const App = {
     DiceTray.destroy();
     Sheet.destroy();
     BattleMap.destroy();
+    Initiative.destroy();
   },
 
   teardownAll() {
     if (AppState.unsubMyChars) { AppState.unsubMyChars(); AppState.unsubMyChars = null; }
+    SecretDice.stop();
+    DiceTray.secret = false;
     this.teardownCampaign();
   },
 
@@ -105,13 +113,15 @@ const App = {
     const header = el('div', { class: 'campaign-header' });
     if (AppState.campaign) {
       header.appendChild(el('div', {}, [
-        el('h1', { class: 'app-title small' }, AppState.campaign.name),
+        el('h1', { class: 'app-title small' }, [AppState.campaign.name, isGameMaster(AppState.pseudo) ? el('span', { class: 'dm-badge' }, '👑 MJ') : null]),
         el('div', { class: 'campaign-code' }, ['Code de la table : ', el('b', {}, AppState.campaign.code)])
       ]));
       header.appendChild(el('div', { class: 'presence-row', id: 'presence-row' }));
       header.appendChild(el('button', { class: 'btn', onclick: () => this.leaveCampaign() }, '← Mon espace'));
     } else {
-      header.appendChild(el('h1', { class: 'app-title small' }, `Mon espace — ${AppState.pseudo}`));
+      header.appendChild(el('h1', { class: 'app-title small' }, isGameMaster(AppState.pseudo)
+        ? ['Antre du Maître du Jeu', el('span', { class: 'dm-badge' }, '👑 ' + AppState.pseudo)]
+        : `Mon espace — ${AppState.pseudo}`));
       header.appendChild(el('button', { class: 'btn', onclick: () => this.goLogin() }, 'Changer de pseudo'));
     }
     shell.appendChild(header);
@@ -133,7 +143,10 @@ const App = {
       });
     }
 
+    if (isGameMaster(AppState.pseudo)) SecretDice.start();
+
     if (AppState.campaign) this.renderTableView(mainArea);
+    else if (isGameMaster(AppState.pseudo)) this.renderDMHome(mainArea);
     else this.renderHomeView(mainArea);
   },
 
@@ -164,6 +177,15 @@ const App = {
     wrap.appendChild(grid);
 
     wrap.appendChild(el('h2', { class: 'section-gap' }, 'Rejoindre ou créer une table'));
+    wrap.appendChild(this.buildJoinCreateRow());
+
+    mainArea.appendChild(wrap);
+
+    this.onMyCharactersChange = list => this.renderMyCharGrid(grid, list);
+    this.renderMyCharGrid(grid, AppState.myCharacters);
+  },
+
+  buildJoinCreateRow() {
     const codeInput = el('input', { type: 'text', class: 'text-input big', placeholder: 'Code de la table', maxlength: '5' });
     const nameInput = el('input', { type: 'text', class: 'text-input big', placeholder: 'Nom de la nouvelle table' });
     const joinBtn = el('button', {
@@ -183,15 +205,64 @@ const App = {
         this.enterCampaign(camp);
       }
     }, 'Créer');
-    wrap.appendChild(el('div', { class: 'table-join-row' }, [
+    return el('div', { class: 'table-join-row' }, [
       el('div', { class: 'login-block' }, [el('h3', {}, 'Rejoindre'), codeInput, joinBtn]),
       el('div', { class: 'login-block' }, [el('h3', {}, 'Créer'), nameInput, createBtn])
+    ]);
+  },
+
+  // ---------- Antre du MJ (page d'accueil de tontonmolex) ----------
+  renderDMHome(mainArea) {
+    mainArea.innerHTML = '';
+    const layout = el('div', { class: 'dm-home' });
+
+    const left = el('div', {});
+    left.appendChild(el('p', { class: 'muted' }, "Bienvenue, maître du jeu. Retrouve tes tables, lance tes dés en secret, et prépare la suite de l'aventure."));
+    left.appendChild(el('h2', {}, '🏰 Mes tables'));
+    const tablesBox = el('div', { class: 'dm-table-list' }, el('p', { class: 'muted' }, 'Chargement des tables…'));
+    left.appendChild(tablesBox);
+
+    left.appendChild(el('h2', { class: 'section-gap' }, 'Rejoindre ou créer une table'));
+    left.appendChild(this.buildJoinCreateRow());
+
+    left.appendChild(el('div', { class: 'char-list-head section-gap' }, [
+      el('h2', {}, 'Mes personnages et PNJ'),
+      el('div', { class: 'char-list-actions' }, [
+        el('button', { class: 'btn', onclick: () => this.startImport(mainArea, null) }, '📋 Importer'),
+        el('button', { class: 'btn btn-primary', onclick: () => this.startWizard(mainArea, null) }, '+ Créer')
+      ])
     ]));
+    const grid = el('div', { class: 'char-grid' });
+    left.appendChild(grid);
 
-    mainArea.appendChild(wrap);
+    const right = el('div', { class: 'dm-home-side' });
+    layout.appendChild(left);
+    layout.appendChild(right);
+    mainArea.appendChild(layout);
 
+    SecretDice.renderPanel(right);
     this.onMyCharactersChange = list => this.renderMyCharGrid(grid, list);
     this.renderMyCharGrid(grid, AppState.myCharacters);
+    this.loadDMTables(tablesBox);
+  },
+
+  async loadDMTables(box) {
+    const byCode = {};
+    try {
+      for (const c of await Backend.listCampaignsByDM(AppState.pseudo)) byCode[c.code] = c;
+      for (const code of LS.get('dm_recent_tables', [])) {
+        if (!byCode[code]) { const c = await Backend.getCampaign(code); if (c) byCode[code] = c; }
+      }
+    } catch (e) { console.error(e); }
+    box.innerHTML = '';
+    const list = Object.values(byCode).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (!list.length) { box.appendChild(el('p', { class: 'muted' }, "Aucune table pour l'instant : crée-en une juste en dessous.")); return; }
+    for (const c of list) {
+      box.appendChild(el('div', { class: 'dm-table-item' }, [
+        el('div', {}, [el('b', {}, c.name), el('div', { class: 'muted' }, `Code : ${c.code}`)]),
+        el('button', { class: 'btn btn-primary small', onclick: () => this.enterCampaign(c) }, 'Entrer →')
+      ]));
+    }
   },
 
   renderMyCharGrid(grid, list) {
@@ -268,7 +339,7 @@ const App = {
   // ---------- Vue de table (personnages en jeu + dés en direct) ----------
   renderTableView(mainArea) {
     mainArea.innerHTML = '';
-    const isDM = AppState.pseudo === AppState.campaign.dm;
+    const isDM = isGameMaster(AppState.pseudo) || AppState.pseudo === AppState.campaign.dm;
     const view = el('div', { class: 'table-view' });
 
     const main = el('div', { class: 'table-view-main' });
@@ -281,6 +352,9 @@ const App = {
       ])
     ]));
 
+    const initRoot = el('div', { class: 'init-section hidden', id: 'init-root' });
+    main.appendChild(initRoot);
+
     main.appendChild(el('div', { class: 'bring-row', id: 'bring-row' }));
 
     const grid = el('div', { class: 'char-grid', id: 'char-grid' });
@@ -290,6 +364,11 @@ const App = {
     const side = el('div', { class: 'table-view-side' });
     side.appendChild(el('h3', {}, '🎲 Jets en direct'));
     side.appendChild(el('div', { class: 'live-feed-embed', id: 'live-feed-embed' }));
+    if (isGameMaster(AppState.pseudo)) {
+      side.appendChild(el('h3', { class: 'section-gap' }, '🔒 Mes jets secrets'));
+      side.appendChild(el('p', { class: 'muted' }, 'Active « Jet secret » dans le plateau de dés : le résultat n\'apparaît qu\'ici.'));
+      side.appendChild(el('div', { class: 'live-feed-embed', 'data-secret-feed': '1' }));
+    }
     view.appendChild(side);
 
     mainArea.appendChild(view);
@@ -301,10 +380,14 @@ const App = {
     mainArea.appendChild(mapSection);
     if (this.mapOpen) { mapSection.classList.remove('hidden'); BattleMap.mount(document.getElementById('map-root'), AppState.campaign.code, isDM, AppState.charList); }
 
+    Initiative.charList = AppState.charList || [];
+    Initiative.mount(initRoot, AppState.campaign.code, isDM);
+
     if (AppState.unsubChars) AppState.unsubChars();
     AppState.unsubChars = Backend.subscribeCharacters(AppState.campaign.code, list => {
       AppState.charList = list;
       this.renderCharGrid(grid, list);
+      Initiative.setCharacters(list);
       if (this.mapOpen) BattleMap.ensurePcTokens(list);
     });
 
@@ -314,6 +397,7 @@ const App = {
     DiceTray.onFeedChange = feed => renderRollFeedInto(document.getElementById('live-feed-embed'), feed, 50);
     renderRollFeedInto(document.getElementById('live-feed-embed'), DiceTray.feed, 50);
     DiceTray.onRollEvent = data => this.flashCardForRoll(data);
+    SecretDice.refreshViews();
   },
 
   toggleMap(mapSection, isDM) {
@@ -375,6 +459,10 @@ const App = {
       bar.appendChild(el('div', { class: 'hp-bar-fill', style: `width:${hpPct}%` }));
       card.appendChild(bar);
       card.appendChild(el('div', { class: 'char-card-hp-text' }, `${c.hp.current} / ${c.hp.max} PV`));
+      if (c.soul && c.soul.name) card.appendChild(el('div', { class: 'char-card-soul' }, `✨ ${c.soul.name}`));
+      if ((c.buffs || []).length) {
+        card.appendChild(el('div', { class: 'char-card-buffs' }, c.buffs.map(b => el('span', { class: 'buff-pill' + (b.value <= 0 ? ' empty' : ''), title: b.from ? `Donné par ${b.from}` : '' }, `${b.name} ${b.value}`))));
+      }
 
       card.appendChild(el('div', { class: 'char-card-quickstats' }, [
         el('span', {}, `CA ${d.ac}`),

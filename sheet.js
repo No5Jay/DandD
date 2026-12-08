@@ -83,6 +83,8 @@ const Sheet = {
     if (owner) {
       head.appendChild(el('button', { class: 'btn', onclick: () => { this.editing = true; this.render(); } }, '✏ Modifier'));
       head.appendChild(el('button', { class: 'btn btn-primary', onclick: () => this.openLevelUp() }, '⬆ Niveau supérieur'));
+      const chooseAt = subclassChoiceLevel(c.classIndex);
+      if (!c.subclassIndex && chooseAt !== null && c.level >= chooseAt) head.appendChild(el('button', { class: 'btn btn-glow', onclick: () => this.openSubclassChoice() }, '⭐ Choisir ma spé'));
       head.appendChild(el('button', { class: 'btn btn-danger', onclick: () => this.confirmDelete() }, '🗑'));
     }
     this.root.appendChild(head);
@@ -112,6 +114,7 @@ const Sheet = {
     top.appendChild(this.statBox('Perception passive', d.passivePerception));
     top.appendChild(this.hpBox(c, owner));
     body.appendChild(top);
+    body.appendChild(this.renderSoul(c, owner || isGameMaster(AppState.pseudo)));
 
     const cols = el('div', { class: 'sheet-columns' });
 
@@ -160,7 +163,17 @@ const Sheet = {
     featCol.appendChild(el('h3', {}, 'Aptitudes & Dons'));
     const raceCombo = raceTraitsCombined(c.raceIndex, c.subraceIndex);
     for (const t of raceCombo.traits) featCol.appendChild(this.featureBlock(t.name, t.desc, 'Race'));
-    for (const f of d.features) featCol.appendChild(this.featureBlock(f.name, f.desc, f.source));
+    for (const f of d.features) {
+      const onDelete = f.customId && owner ? () => this.save(x => x.customFeatures = x.customFeatures.filter(cf => cf.id !== f.customId)) : null;
+      featCol.appendChild(this.featureBlock(f.name, f.desc, f.source + (f.customId ? ` · niv ${f.level}` : ''), onDelete));
+    }
+    if (owner) {
+      const mySub = c.subclassIndex ? getSubclass(c.classIndex, c.subclassIndex) : null;
+      featCol.appendChild(el('div', { class: 'feat-actions' }, [
+        el('button', { class: 'btn small', onclick: () => this.openAddFeature() }, '+ Ajouter une capacité / un don'),
+        mySub ? el('a', { class: 'btn small', href: mySub.link, target: '_blank', rel: 'noopener' }, '📖 Règles de ma spé') : null
+      ]));
+    }
     cols.appendChild(featCol);
 
     body.appendChild(cols);
@@ -250,6 +263,14 @@ const Sheet = {
         row.appendChild(el('button', { class: 'btn small', onclick: () => this.rollDamage(w) }, 'Dégâts seuls'));
         row.appendChild(el('button', { class: 'icon-btn', onclick: () => this.save(c => c.weapons.splice(i, 1)) }, '✕'));
       }
+      wrap.appendChild(row);
+    }
+    for (const it of (c.items || []).filter(x => x.isWeapon)) {
+      const row = el('div', { class: 'weapon-row item-weapon' });
+      row.appendChild(el('span', { class: 'weapon-range-icon' }, '💎'));
+      row.appendChild(el('span', { class: 'weapon-name' }, it.name));
+      row.appendChild(el('span', { class: 'weapon-damage' }, this.itemDamageText(it) + (it.chargesMax ? ` · ${it.charges}/${it.chargesMax} charges` : '')));
+      if (owner) row.appendChild(el('button', { class: 'btn small btn-primary', onclick: () => this.useItem(it) }, it.chargesMax ? '⚡ Utiliser' : '⚔ Attaquer'));
       wrap.appendChild(row);
     }
     if (owner) {
@@ -464,6 +485,9 @@ const Sheet = {
     }
     body.appendChild(currencyRow);
 
+    body.appendChild(el('h3', {}, '💎 Objets spéciaux'));
+    body.appendChild(this.renderItems(c, owner));
+
     body.appendChild(el('h3', {}, 'Armes'));
     body.appendChild(this.renderWeapons(c, owner));
 
@@ -531,9 +555,16 @@ const Sheet = {
     body.appendChild(tags);
   },
 
-  featureBlock(name, desc, source) {
+  featureBlock(name, desc, source, onDelete) {
     const block = el('div', { class: 'feature-block' });
     const head = el('div', { class: 'feature-head clickable' }, [el('b', {}, name), el('span', { class: 'feature-source' }, source)]);
+    if (onDelete) head.appendChild(el('button', { class: 'icon-btn feature-del', title: 'Retirer', onclick: e => {
+      e.stopPropagation();
+      const ov = this.modal('Retirer de ta fiche ?', b => {
+        b.appendChild(el('p', {}, `« ${name} » sera retiré de ta fiche.`));
+        b.appendChild(el('button', { class: 'btn btn-danger', onclick: () => { ov.remove(); onDelete(); } }, 'Retirer'));
+      });
+    } }, '✕'));
     const descEl = el('div', { class: 'feature-desc hidden' }, desc);
     head.addEventListener('click', () => descEl.classList.toggle('hidden'));
     block.appendChild(head);

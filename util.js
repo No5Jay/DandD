@@ -1,3 +1,8 @@
+// Pseudo du Maître du Jeu : en se connectant avec ce pseudo, on arrive sur
+// l'Antre du MJ et on peut lancer des dés en secret.
+const DM_PSEUDO = 'tontonmolex';
+function isGameMaster(pseudo) { return String(pseudo || '').trim().toLowerCase() === DM_PSEUDO; }
+
 function uid() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
 
 function randInt(max) { return 1 + Math.floor(Math.random() * max); }

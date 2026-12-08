@@ -115,6 +115,9 @@ const BattleMap = {
     }
 
     for (const [id, t] of Object.entries(this.map.tokens || {})) {
+      // Monstre caché par le MJ dans l'ordre d'initiative : invisible pour les joueurs
+      const initEntry = Initiative.data && Initiative.data.entries[id];
+      if (!this.isDM && initEntry && initEntry.hidden) continue;
       const canMove = this.isDM || t.owner === AppState.pseudo;
       const char = t.kind === 'pc' ? (AppState.charList || []).find(c => c.id === t.characterId) : null;
       const tokenEl = el('div', {

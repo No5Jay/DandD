@@ -107,6 +107,21 @@ const Backend = {
     }
   },
 
+  // Ajoute un buff sur la fiche d'un autre personnage sans écraser le reste
+  async addBuff(characterId, buff) {
+    if (this.mode === 'remote') {
+      await this.db.collection('characters').doc(characterId).update({
+        buffs: firebase.firestore.FieldValue.arrayUnion(buff)
+      });
+    } else {
+      const all = LS.get('local_characters', {});
+      const c = all[characterId];
+      if (!c) return;
+      c.buffs = (c.buffs || []).concat([buff]);
+      LS.set('local_characters', all);
+    }
+  },
+
   async addCharacterToTable(characterId, code) {
     if (this.mode === 'remote') {
       await this.db.collection('characters').doc(characterId).update({
@@ -245,6 +260,66 @@ const Backend = {
       const all = LS.get('local_rolls', {});
       cb(Object.values(all[code] || {}).sort((a, b) => b.ts - a.ts));
       return () => { };
+    }
+  },
+
+  // ---------- Ordre d'initiative (doc unique par campagne) ----------
+  async saveInitiative(code, data) {
+    const clean = JSON.parse(JSON.stringify(data));
+    if (this.mode === 'remote') {
+      await this.db.collection('initiative').doc(code).set(clean);
+    } else {
+      const all = LS.get('local_initiative', {});
+      all[code] = clean;
+      LS.set('local_initiative', all);
+    }
+  },
+
+  subscribeInitiative(code, cb) {
+    if (this.mode === 'remote') {
+      return this.db.collection('initiative').doc(code).onSnapshot(
+        snap => cb(snap.exists ? snap.data() : null),
+        () => cb(null)
+      );
+    } else {
+      const all = LS.get('local_initiative', {});
+      cb(all[code] ? JSON.parse(JSON.stringify(all[code])) : null);
+      return () => { };
+    }
+  },
+
+  // ---------- Jets secrets du MJ ----------
+  // Rangés dans une collection à part ("secretRolls") : les joueurs n'écoutent
+  // que "rolls", donc ces jets n'apparaissent jamais chez eux.
+  async pushSecretRoll(roll) {
+    if (this.mode === 'remote') {
+      await this.db.collection('secretRolls').doc(roll.id).set(roll);
+    } else {
+      const all = LS.get('local_secret_rolls', {});
+      all[roll.id] = roll;
+      LS.set('local_secret_rolls', all);
+    }
+  },
+
+  subscribeSecretRolls(dmPseudo, cb) {
+    if (this.mode === 'remote') {
+      return this.db.collection('secretRolls').where('dm', '==', dmPseudo).onSnapshot(
+        snap => cb(snap.docs.map(d => d.data()).sort((a, b) => b.ts - a.ts)),
+        () => cb([])
+      );
+    } else {
+      const all = LS.get('local_secret_rolls', {});
+      cb(Object.values(all).filter(r => r.dm === dmPseudo).sort((a, b) => b.ts - a.ts));
+      return () => { };
+    }
+  },
+
+  async listCampaignsByDM(dmPseudo) {
+    if (this.mode === 'remote') {
+      const snap = await this.db.collection('campaigns').where('dm', '==', dmPseudo).get();
+      return snap.docs.map(d => d.data());
+    } else {
+      return Object.values(LS.get('local_campaigns', {})).filter(c => c.dm === dmPseudo);
     }
   },
 

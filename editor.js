@@ -73,7 +73,7 @@ const Editor = {
     grid.appendChild(this.selectField('Classe', DATA.classes.map(c => ({ v: c.index, l: c.name })), d.classIndex, v => { d.classIndex = v; d.subclassIndex = null; this.render(); }));
     const cls = getClass(d.classIndex);
     if (cls && cls.subclasses.length) {
-      grid.appendChild(this.selectField('Sous-classe / voie', [{ v: '', l: '— aucune —' }, ...cls.subclasses.map(s => ({ v: s.index, l: s.name }))], d.subclassIndex, v => d.subclassIndex = v || null));
+      grid.appendChild(this.selectField('Sous-classe / voie', [{ v: '', l: '— aucune —' }, ...allSubclasses(cls.index).map(s => ({ v: s.index, l: s.name + (s.srd ? '' : ` (${s.source})`) }))], d.subclassIndex, v => d.subclassIndex = v || null));
     }
     grid.appendChild(this.selectField('Historique', [{ v: '', l: '— personnalisé —' }, ...DATA.backgrounds.map(b => ({ v: b.index, l: b.name }))], d.backgroundIndex, v => { d.backgroundIndex = v || null; if (!v) d.backgroundCustom = d.backgroundCustom || 'Personnalisé'; }));
     if (!d.backgroundIndex) {

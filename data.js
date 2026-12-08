@@ -33,7 +33,8 @@ function getSubrace(raceIndex, subraceIndex) {
 function getClass(index) { return DATA.classes.find(c => c.index === index); }
 function getSubclass(classIndex, subclassIndex) {
   const cls = getClass(classIndex);
-  return cls ? cls.subclasses.find(s => s.index === subclassIndex) : null;
+  if (!cls) return null;
+  return allSubclasses(classIndex).find(s => s.index === subclassIndex) || null;
 }
 function getBackground(index) { return DATA.backgrounds.find(b => b.index === index); }
 function getSkill(index) { return DATA.skills.find(s => s.index === index); }
