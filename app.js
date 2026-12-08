@@ -222,6 +222,12 @@ const App = {
     const tablesBox = el('div', { class: 'dm-table-list' }, el('p', { class: 'muted' }, 'Chargement des tables…'));
     left.appendChild(tablesBox);
 
+    left.appendChild(el('h2', { class: 'section-gap' }, '📖 Mon bestiaire'));
+    left.appendChild(el('p', { class: 'muted' }, 'Prépare tes monstres avant la partie : pendant le combat, bouton « 📖 Bestiaire » dans l\'ordre d\'initiative pour les ajouter en un clic.'));
+    const bestiaryBox = el('div', { class: 'bestiary-box' });
+    left.appendChild(bestiaryBox);
+    Bestiary.renderManager(bestiaryBox, false);
+
     left.appendChild(el('h2', { class: 'section-gap' }, 'Rejoindre ou créer une table'));
     left.appendChild(this.buildJoinCreateRow());
 

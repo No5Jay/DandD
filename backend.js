@@ -275,6 +275,34 @@ const Backend = {
     }
   },
 
+  // Retire des PV à un monstre de l'initiative (attaque d'un joueur, ou
+  // dégâts/soins du MJ : amount négatif = soin, plafonné aux PV max).
+  // Transaction : deux joueurs qui frappent en même temps ne s'écrasent pas.
+  // Renvoie { hp, maxHp } (hp null si le MJ n'a pas mis de PV) ou null.
+  async damageInitiativeEntry(code, entryId, amount) {
+    const apply = e => {
+      if (!e) return null;
+      if (e.maxHp === null || e.maxHp === undefined) return { hp: null, maxHp: null };
+      const cur = e.hp === null || e.hp === undefined ? e.maxHp : e.hp;
+      return { hp: Math.max(0, Math.min(e.maxHp, cur - amount)), maxHp: e.maxHp };
+    };
+    if (this.mode === 'remote') {
+      const ref = this.db.collection('initiative').doc(code);
+      return this.db.runTransaction(async tx => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return null;
+        const r = apply((snap.data().entries || {})[entryId]);
+        if (r && r.hp !== null) tx.update(ref, new firebase.firestore.FieldPath('entries', entryId, 'hp'), r.hp);
+        return r;
+      });
+    }
+    const all = LS.get('local_initiative', {});
+    const e = all[code] && all[code].entries[entryId];
+    const r = apply(e);
+    if (r && r.hp !== null) { e.hp = r.hp; LS.set('local_initiative', all); }
+    return r;
+  },
+
   subscribeInitiative(code, cb) {
     if (this.mode === 'remote') {
       return this.db.collection('initiative').doc(code).onSnapshot(
@@ -286,6 +314,29 @@ const Backend = {
       cb(all[code] ? JSON.parse(JSON.stringify(all[code])) : null);
       return () => { };
     }
+  },
+
+  // ---------- Bestiaire du MJ (monstres préparés à l'avance) ----------
+  // Un document par MJ : bestiary/<pseudo en minuscules> = { monsters: [...] }
+  async saveBestiary(dmPseudo, monsters) {
+    const key = String(dmPseudo).trim().toLowerCase();
+    const clean = JSON.parse(JSON.stringify(monsters));
+    if (this.mode === 'remote') {
+      await this.db.collection('bestiary').doc(key).set({ monsters: clean, updatedAt: Date.now() });
+    } else {
+      const all = LS.get('local_bestiary', {});
+      all[key] = clean;
+      LS.set('local_bestiary', all);
+    }
+  },
+
+  async loadBestiary(dmPseudo) {
+    const key = String(dmPseudo).trim().toLowerCase();
+    if (this.mode === 'remote') {
+      const snap = await this.db.collection('bestiary').doc(key).get();
+      return snap.exists ? (snap.data().monsters || []) : [];
+    }
+    return LS.get('local_bestiary', {})[key] || [];
   },
 
   // ---------- Jets secrets du MJ ----------

@@ -18,6 +18,7 @@ const Initiative = {
     this.root = root;
     this.code = code;
     this.isDM = isDM;
+    if (isDM) Bestiary.load();
     if (this.unsub) this.unsub();
     this.unsub = Backend.subscribeInitiative(code, d => {
       this.data = d || this.blank();
@@ -122,9 +123,15 @@ const Initiative = {
     const apply = sign => {
       const v = parseInt(amount.value);
       if (!v) { amount.focus(); return; }
-      e.hp = Math.max(0, Math.min(e.maxHp, e.hp + sign * v));
-      if (e.hp === 0) toast(`${e.name} est vaincu ! 💀`, 'crit');
-      this.save();
+      amount.value = '';
+      // Écriture « en direct » : seuls les PV de ce monstre changent, donc pas
+      // de conflit si un joueur frappe au même moment.
+      const id = Object.keys(this.data.entries).find(k => this.data.entries[k] === e);
+      Backend.damageInitiativeEntry(this.code, id, -sign * v).then(r => {
+        if (!r || r.hp === null) return;
+        if (Backend.mode === 'local') { e.hp = r.hp; this.render(); }
+        if (r.hp === 0) toast(`${e.name} est vaincu ! 💀`, 'crit');
+      });
     };
     amount.addEventListener('keydown', ev => { if (ev.key === 'Enter') apply(-1); });
     box.appendChild(el('div', { class: 'init-hp-top' }, [
@@ -146,6 +153,164 @@ const Initiative = {
       } }, '✎')
     ]));
     return box;
+  },
+
+  // ---------- Attaque d'un joueur sur un monstre ----------
+  myChars() {
+    return (this.charList || []).filter(c => c.owner === AppState.pseudo);
+  },
+
+  // Personnage du joueur dont c'est le tour (ou null)
+  myTurnChar() {
+    const d = this.data;
+    if (!d || !d.order.length) return null;
+    const e = d.entries[d.order[d.current]];
+    if (!e || e.kind !== 'pc') return null;
+    return this.myChars().find(c => c.id === e.characterId) || null;
+  },
+
+  // Armes de la fiche + objets spéciaux qui peuvent attaquer
+  attackOptions(char) {
+    const out = [];
+    (char.weapons || []).forEach((w, i) => {
+      if (!/^\d+d\d+/i.test(w.damageDice || '')) return;
+      out.push({ key: 'w' + i, name: w.name, weapon: w, text: `${w.name} — ${fmtMod(w.attackBonus || 0)} · ${formatWeaponDamage(w)}${w.damageBonus ? ' ' + fmtMod(w.damageBonus) : ''}` });
+    });
+    (char.items || []).filter(it => it.isWeapon && /^\d+d\d+$/i.test(it.damageDice || '')).forEach(it => {
+      const charges = it.chargesMax ? ` · ${it.charges}/${it.chargesMax} charges` : '';
+      out.push({ key: 'i' + it.id, name: it.name, item: it, text: `💎 ${it.name} — ${Sheet.itemDamageText(it)}${charges}` });
+    });
+    return out;
+  },
+
+  attackDialog(id) {
+    const e = this.data && this.data.entries[id];
+    if (!e || e.kind !== 'monster') return;
+    if (this.isDown(e)) { toast(`${e.name} est déjà vaincu.`, 'info'); return; }
+    const mine = this.myChars();
+    if (!mine.length) { toast('Amène d\'abord ton personnage sur cette table pour pouvoir attaquer.', 'warn'); return; }
+    let char = this.myTurnChar() || mine[0];
+    let mode = 'normal';
+    let pick = null;
+    let charges = 1;
+    const overlay = Sheet.modal(`🎯 Attaquer : ${e.name}`, body => {
+      const draw = () => {
+        body.innerHTML = '';
+        if (mine.length > 1) {
+          const sel = el('select', { class: 'text-input' }, mine.map(c => el('option', { value: c.id }, c.name)));
+          sel.value = char.id;
+          sel.addEventListener('change', () => { char = mine.find(c => c.id === sel.value); pick = null; draw(); });
+          body.appendChild(el('label', {}, ['Qui attaque ?', sel]));
+        } else {
+          body.appendChild(el('p', { class: 'muted' }, `${char.name} attaque ${e.name}.`));
+        }
+        const opts = this.attackOptions(char);
+        if (!opts.length) {
+          body.appendChild(el('p', {}, `${char.name} n'a pas d'arme sur sa fiche. Ajoute-en une dans l'onglet « Inventaire » de ta fiche.`));
+          return;
+        }
+        if (!pick || !opts.find(o => o.key === pick.key)) pick = opts[0];
+        const wsel = el('select', { class: 'text-input attack-weapon' }, opts.map(o => el('option', { value: o.key }, o.text)));
+        wsel.value = pick.key;
+        wsel.addEventListener('change', () => { pick = opts.find(o => o.key === wsel.value); charges = 1; draw(); });
+        body.appendChild(el('label', {}, ['Avec quelle arme ?', wsel]));
+
+        const it = pick.item;
+        if (it && it.chargesMax) {
+          if (it.charges <= 0) {
+            body.appendChild(el('p', { class: 'muted' }, `${it.name} n'a plus de charge.`));
+          } else if (it.perCharge && it.charges > 1) {
+            const m = /^(\d+)d(\d+)$/i.exec(it.damageDice);
+            const csel = el('select', { class: 'text-input' });
+            for (let n = 1; n <= it.charges; n++) csel.appendChild(el('option', { value: String(n) }, `${n} charge${n > 1 ? 's' : ''} → ${parseInt(m[1]) * n}d${m[2]}`));
+            csel.value = String(Math.min(charges, it.charges));
+            csel.addEventListener('change', () => charges = parseInt(csel.value));
+            body.appendChild(el('label', {}, ['Combien de charges ?', csel]));
+          }
+        }
+
+        if (!it || it.attackRoll) {
+          const row = el('div', { class: 'adv-row' });
+          [['normal', 'Normal'], ['advantage', 'Avantage'], ['disadvantage', 'Désavantage']].forEach(([v, l]) => {
+            row.appendChild(el('button', { class: 'adv-btn' + (mode === v ? ' active' : ''), onclick: () => { mode = v; draw(); } }, l));
+          });
+          body.appendChild(row);
+        } else {
+          body.appendChild(el('p', { class: 'muted' }, 'Cet objet touche automatiquement : on lance directement les dégâts.'));
+        }
+        const noCharge = it && it.chargesMax && it.charges <= 0;
+        const go = el('button', {
+          class: 'btn btn-primary attack-go',
+          onclick: () => { overlay.remove(); this.doAttack(id, char, pick, mode, charges); }
+        }, `⚔ Attaquer ${e.name}`);
+        if (noCharge) go.disabled = true;
+        body.appendChild(go);
+      };
+      draw();
+    });
+  },
+
+  async doAttack(entryId, char, opt, mode, charges) {
+    const e = this.data.entries[entryId];
+    if (!e) return;
+    const target = { name: e.name, ac: e.ac === undefined ? null : e.ac };
+    let weapon = opt.weapon;
+    let autoHit = false;
+    if (opt.item) {
+      const it = opt.item;
+      const m = /^(\d+)d(\d+)$/i.exec(it.damageDice);
+      const n = it.chargesMax ? Math.max(1, Math.min(charges || 1, it.charges)) : 0;
+      if (it.chargesMax && it.charges <= 0) { toast(`${it.name} n'a plus de charge.`, 'warn'); return; }
+      const count = it.chargesMax && it.perCharge ? parseInt(m[1]) * n : parseInt(m[1]);
+      weapon = {
+        name: it.name, damageDice: `${count}d${m[2]}`, damageType: it.damageType,
+        damageBonus: it.damageBonus || 0, attackBonus: it.attackBonus || 0, range: it.range || 'ranged'
+      };
+      autoHit = !it.attackRoll;
+      if (it.chargesMax) {
+        const items = (char.items || []).map(x => x.id === it.id ? { ...x, charges: Math.max(0, x.charges - n) } : x);
+        await Backend.saveCharacter({ ...char, items, updatedAt: Date.now() });
+      }
+    }
+    DiceTray.open = true; DiceTray.render();
+    let res;
+    if (autoHit) {
+      const damage = await DiceTray.performDamageRoll(weapon, char.name, { target });
+      res = { hit: true, damage };
+    } else {
+      res = await DiceTray.performWeaponAttack(weapon, char.name, { mode, target, askHit: total => this.askHit(e, total) });
+    }
+    if (res && res.hit) await this.applyDamage(entryId, res.damage);
+  },
+
+  // CA du monstre inconnue : on demande au joueur ce que dit le MJ
+  askHit(e, total) {
+    return new Promise(resolve => {
+      let done = false;
+      const finish = v => { if (done) return; done = true; ov.remove(); resolve(v); };
+      const ov = Sheet.modal('Ça touche ?', b => {
+        b.appendChild(el('p', {}, [`Ton jet d'attaque fait `, el('b', {}, String(total)), `. Le MJ n'a pas noté la CA de ${e.name} : demande-lui si ça touche.`]));
+        b.appendChild(el('div', { class: 'adv-row' }, [
+          el('button', { class: 'btn btn-primary', onclick: () => finish(true) }, '✔ Touché'),
+          el('button', { class: 'btn', onclick: () => finish(false) }, '✖ Raté')
+        ]));
+      });
+      const obs = new MutationObserver(() => { if (!ov.isConnected) { obs.disconnect(); if (!done) { done = true; resolve(false); } } });
+      obs.observe(document.body, { childList: true });
+    });
+  },
+
+  async applyDamage(entryId, dmg) {
+    const e = this.data && this.data.entries[entryId];
+    const name = e ? e.name : 'Le monstre';
+    let r = null;
+    try { r = await Backend.damageInitiativeEntry(this.code, entryId, dmg); }
+    catch (err) { console.error(err); toast('Les dégâts n\'ont pas pu être retirés : le MJ peut le faire à la main.', 'warn'); return; }
+    if (!r) return;
+    if (r.hp === null) { toast(`${dmg} dégâts sur ${name}. Le MJ n'a pas encore mis ses PV : il les retire lui-même.`, 'info'); return; }
+    if (Backend.mode === 'local' && e) { e.hp = r.hp; this.render(); }
+    if (r.hp === 0) toast(`${name} est vaincu ! 💀`, 'crit');
+    else toast(`${name} prend ${dmg} dégâts !`, 'success');
   },
 
   remove(id) {
@@ -177,6 +342,53 @@ const Initiative = {
     this.sortByInit();
   },
 
+  // PV : un nombre (7) ou une formule de dés (2d6+2), lancée pour chaque monstre
+  rollHp(spec) {
+    if (spec === null || spec === undefined || spec === '') return null;
+    const t = String(spec).replace(/\s+/g, '').toLowerCase();
+    const m = /^(\d+)d(\d+)([+-]\d+)?$/.exec(t);
+    if (m) return Math.max(1, rollNdX(parseInt(m[1]), parseInt(m[2])).reduce((a, b) => a + b, 0) + (parseInt(m[3]) || 0));
+    const n = parseInt(t);
+    return isNaN(n) ? null : Math.max(0, n);
+  },
+
+  // Ajoute n exemplaires d'un monstre dans l'ordre (utilisé par le formulaire et le bestiaire)
+  async insertMonsters({ base, n = 1, bonus = 0, fixedInit = null, hp = null, ac = null, hidden = false, pos = 'auto', onMap = true, notes = '' }) {
+    const d = this.data;
+    n = Math.max(1, Math.min(20, parseInt(n) || 1));
+    // Numérote à la suite si des monstres du même nom sont déjà là (Gobelin 3, 4…)
+    const taken = Object.values(d.entries).filter(e => e.kind === 'monster' && (e.name === base || e.name.startsWith(base + ' '))).length;
+    const numbered = n > 1 || taken > 0;
+    const newIds = [];
+    for (let k = 1; k <= n; k++) {
+      const id = 'm_' + uid();
+      const maxHp = this.rollHp(hp);
+      d.entries[id] = {
+        kind: 'monster', name: numbered ? `${base} ${taken + k}` : base,
+        init: fixedInit !== null && fixedInit !== undefined ? fixedInit : rollDie(20) + (parseInt(bonus) || 0),
+        hp: maxHp, maxHp, ac: ac === '' || ac === null || ac === undefined ? null : parseInt(ac),
+        hidden: !!hidden, notes: notes || ''
+      };
+      newIds.push(id);
+    }
+    const currentId = d.order[d.current];
+    if (pos === 'top') d.order.unshift(...newIds);
+    else if (pos === 'bottom') d.order.push(...newIds);
+    else if (pos.startsWith('after:')) d.order.splice(parseInt(pos.slice(6)) + 1, 0, ...newIds);
+    else {
+      // Selon l'initiative : chaque monstre est inséré avant le premier plus lent
+      for (const id of newIds) {
+        const v = d.entries[id].init;
+        const idx = d.order.findIndex(o => { const x = d.entries[o].init; return x === null || x === undefined || x < v; });
+        if (idx < 0) d.order.push(id); else d.order.splice(idx, 0, id);
+      }
+    }
+    if (currentId) d.current = Math.max(0, d.order.indexOf(currentId));
+    await this.save();
+    if (onMap) await this.addMapTokens(newIds);
+    return newIds;
+  },
+
   addMonsterDialog() {
     const d = this.data;
     const overlay = Sheet.modal('Ajouter un monstre', body => {
@@ -184,7 +396,7 @@ const Initiative = {
       const qty = el('input', { type: 'number', min: '1', max: '20', value: '1' });
       const init = el('input', { type: 'number', placeholder: 'vide = lancer 1d20' });
       const bonus = el('input', { type: 'number', value: '0' });
-      const hp = el('input', { type: 'number', min: '0', placeholder: 'ex : 7' });
+      const hp = el('input', { type: 'text', placeholder: 'ex : 7 ou 2d6+2' });
       const ac = el('input', { type: 'number', min: '0', placeholder: 'ex : 15' });
       const pos = el('select', {});
       pos.appendChild(el('option', { value: 'auto' }, 'Selon son score d\'initiative'));
@@ -194,6 +406,24 @@ const Initiative = {
       const hidden = el('input', { type: 'checkbox' });
       const onMap = el('input', { type: 'checkbox' });
       onMap.checked = true;
+      const keep = el('input', { type: 'checkbox' });
+      let notes = '', notesFor = null;
+
+      // Raccourci : un clic sur un monstre du bestiaire remplit le formulaire
+      if (Bestiary.list.length) {
+        const chips = el('div', { class: 'bestiary-chips' });
+        for (const m of Bestiary.list) {
+          const chip = el('button', { class: 'bestiary-chip', onclick: () => {
+            name.value = m.name; hp.value = m.hp || ''; ac.value = m.ac === null || m.ac === undefined ? '' : m.ac;
+            bonus.value = m.initBonus || 0; notes = m.notes || ''; notesFor = m.name; keep.checked = false;
+            chips.querySelectorAll('.bestiary-chip').forEach(c => c.classList.remove('active'));
+            chip.classList.add('active');
+            qty.focus();
+          } }, `📖 ${m.name}`);
+          chips.appendChild(chip);
+        }
+        body.appendChild(el('div', { class: 'bestiary-pick' }, [el('span', { class: 'muted' }, 'Depuis ton bestiaire :'), chips]));
+      }
 
       body.appendChild(el('div', { class: 'init-form' }, [
         el('label', { class: 'wide' }, ['Nom', name]),
@@ -204,44 +434,22 @@ const Initiative = {
         el('label', {}, ['Classe d\'armure', ac]),
         el('label', { class: 'wide' }, ['Où le placer dans l\'ordre ?', pos]),
         el('label', { class: 'check wide' }, [hidden, ' Caché aux joueurs (embuscade) — tu pourras le révéler ensuite']),
-        el('label', { class: 'check wide' }, [onMap, ' Ajouter aussi un jeton sur la carte de combat'])
+        el('label', { class: 'check wide' }, [onMap, ' Ajouter aussi un jeton sur la carte de combat']),
+        el('label', { class: 'check wide' }, [keep, ' 💾 Garder ce monstre dans mon bestiaire pour la prochaine fois'])
       ]));
       body.appendChild(el('button', {
         class: 'btn btn-primary', onclick: async () => {
           const base = name.value.trim();
           if (!base) { toast('Donne un nom au monstre.', 'warn'); return; }
+          if (base !== notesFor) notes = ''; // nom changé : ce n'est plus le monstre du bestiaire
+          if (hp.value.trim() && this.rollHp(hp.value) === null) { toast('PV : écris un nombre (7) ou des dés (2d6+2).', 'warn'); return; }
           const n = Math.max(1, Math.min(20, parseInt(qty.value) || 1));
-          const b = parseInt(bonus.value) || 0;
-          const fixed = init.value === '' ? null : parseInt(init.value);
-          const maxHp = hp.value === '' ? null : parseInt(hp.value);
-          const newIds = [];
-          for (let k = 1; k <= n; k++) {
-            const id = 'm_' + uid();
-            d.entries[id] = {
-              kind: 'monster', name: n > 1 ? `${base} ${k}` : base,
-              init: fixed !== null ? fixed : rollDie(20) + b,
-              hp: maxHp, maxHp, ac: ac.value === '' ? null : parseInt(ac.value),
-              hidden: hidden.checked
-            };
-            newIds.push(id);
-          }
-          const currentId = d.order[d.current];
-          const where = pos.value;
-          if (where === 'top') d.order.unshift(...newIds);
-          else if (where === 'bottom') d.order.push(...newIds);
-          else if (where.startsWith('after:')) d.order.splice(parseInt(where.slice(6)) + 1, 0, ...newIds);
-          else {
-            // Selon l'initiative : chaque monstre est inséré avant le premier plus lent
-            for (const id of newIds) {
-              const v = d.entries[id].init;
-              const idx = d.order.findIndex(o => { const x = d.entries[o].init; return x === null || x === undefined || x < v; });
-              if (idx < 0) d.order.push(id); else d.order.splice(idx, 0, id);
-            }
-          }
-          if (currentId) d.current = Math.max(0, d.order.indexOf(currentId));
           overlay.remove();
-          await this.save();
-          if (onMap.checked) await this.addMapTokens(newIds);
+          if (keep.checked) await Bestiary.upsert({ name: base, hp: hp.value.trim(), ac: ac.value === '' ? null : parseInt(ac.value), initBonus: parseInt(bonus.value) || 0, notes });
+          await this.insertMonsters({
+            base, n, bonus: parseInt(bonus.value) || 0, fixedInit: init.value === '' ? null : parseInt(init.value),
+            hp: hp.value.trim(), ac: ac.value, hidden: hidden.checked, pos: pos.value, onMap: onMap.checked, notes
+          });
           toast(n > 1 ? `${n} ${base} ajoutés à l'initiative.` : `${base} ajouté à l'initiative.`, 'success');
         }
       }, 'Ajouter au combat'));
@@ -278,6 +486,7 @@ const Initiative = {
     if (this.isDM) {
       head.appendChild(el('div', { class: 'char-list-actions' }, [
         el('button', { class: 'btn btn-primary small', onclick: () => this.addMonsterDialog() }, '+ Monstre'),
+        el('button', { class: 'btn small', onclick: () => Bestiary.openPanel() }, '📖 Bestiaire'),
         el('button', { class: 'btn small', onclick: () => this.pullPlayerRolls() }, '🎲 Jets des joueurs'),
         el('button', { class: 'btn small', onclick: () => this.sortByInit() }, '↕ Trier'),
         el('button', { class: 'btn small btn-danger', onclick: () => this.newFight() }, 'Nouveau combat')
@@ -285,6 +494,11 @@ const Initiative = {
     }
     this.root.appendChild(head);
 
+    const turnChar = !this.isDM ? this.myTurnChar() : null;
+    if (turnChar) {
+      this.root.appendChild(el('div', { class: 'init-your-turn' }, `🗡 C'est ton tour, ${turnChar.name} ! Clique sur un monstre pour l'attaquer.`));
+    }
+    const canAttack = !this.isDM && this.myChars().length > 0;
     const list = el('div', { class: 'init-list' });
     if (!visible.length) list.appendChild(el('p', { class: 'muted' }, 'Personne dans l\'ordre pour l\'instant. Ajoute des monstres avec « + Monstre ».'));
     const currentId = d.order[d.current];
@@ -301,6 +515,7 @@ const Initiative = {
         ko ? el('span', { class: 'init-tag ko' }, '💀 vaincu') : null
       ]);
       if (this.isDM && e.kind === 'monster' && (e.ac !== null && e.ac !== undefined)) nameBox.appendChild(el('span', { class: 'init-sub' }, `CA ${e.ac}`));
+      if (this.isDM && e.kind === 'monster' && e.notes) nameBox.appendChild(el('span', { class: 'init-notes', title: e.notes }, '📜 ' + e.notes));
       row.appendChild(nameBox);
 
       if (this.isDM) {
@@ -320,6 +535,11 @@ const Initiative = {
         row.appendChild(tools);
       } else {
         row.appendChild(el('span', { class: 'init-score' }, e.init === null || e.init === undefined ? '–' : String(e.init)));
+        if (canAttack && e.kind === 'monster' && !ko) {
+          row.classList.add('attackable');
+          row.addEventListener('click', () => this.attackDialog(id));
+          row.appendChild(el('button', { class: 'btn small btn-primary init-attack' + (turnChar ? '' : ' soft'), title: `Attaquer ${e.name}` }, '🎯 Attaquer'));
+        }
       }
       list.appendChild(row);
     });

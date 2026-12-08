@@ -133,7 +133,12 @@ const BattleMap = {
           tokenEl.style.boxShadow = `0 0 0 3px ${hpColor}`;
         }
       }
-      tokenEl.addEventListener('click', e => e.stopPropagation());
+      tokenEl.addEventListener('click', e => {
+        e.stopPropagation();
+        // Un joueur clique sur un monstre de l'initiative : menu d'attaque
+        if (!this.isDM && t.kind === 'npc' && initEntry) Initiative.attackDialog(id);
+      });
+      if (!this.isDM && t.kind === 'npc' && initEntry && !Initiative.isDown(initEntry)) tokenEl.classList.add('attackable');
       if (canMove) this.wireDrag(tokenEl, id);
       if (this.isDM && t.kind === 'npc') {
         tokenEl.appendChild(el('span', { class: 'token-del', onclick: (e) => { e.stopPropagation(); Backend.removeMapItem(this.code, 'tokens', id).then(() => this.refreshIfLocal()); } }, '✕'));

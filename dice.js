@@ -181,40 +181,71 @@ const DiceTray = {
 
   // Une attaque complète en un clic : jet d'attaque (d20) puis dégâts,
   // avec une animation de combat (épée / flèche selon l'arme).
-  async performWeaponAttack(weapon, characterName) {
-    const atkRoll = rollDie(20);
-    const atkTotal = atkRoll + (weapon.attackBonus || 0);
+  // opts.target = { name, ac } : on sait si ça touche (CA connue) ou on demande
+  // (opts.askHit). Renvoie { hit, crit, damage } pour retirer les PV du monstre.
+  async performWeaponAttack(weapon, characterName, opts = {}) {
+    const target = opts.target || null;
+    const mode = opts.mode || 'normal';
+    const { results: atkResults, total: atkTotal, natRoll: atkRoll } = computeRoll(1, 20, weapon.attackBonus || 0, mode);
+    let hit = null;
+    if (target) {
+      if (atkRoll === 20) hit = true;
+      else if (atkRoll === 1) hit = false;
+      else if (target.ac !== null && target.ac !== undefined) hit = atkTotal >= target.ac;
+    }
     const atkPayload = this.basePayload({
       characterName: characterName || (AppState.currentCharacter && AppState.currentCharacter.name),
-      label: `Attaque : ${weapon.name}`, sides: 20, count: 1, modifier: weapon.attackBonus || 0, mode: 'normal',
-      results: [atkRoll], total: atkTotal, natRoll: atkRoll,
-      weaponName: weapon.name, range: weapon.range || 'melee', combatPhase: 'attack'
+      label: `Attaque : ${weapon.name}${target ? ' → ' + target.name : ''}${hit === true ? ' (touché)' : hit === false ? ' (raté)' : ''}`,
+      sides: 20, count: 1, modifier: weapon.attackBonus || 0, mode,
+      results: atkResults, total: atkTotal, natRoll: atkRoll,
+      weaponName: weapon.name, range: weapon.range || 'melee', combatPhase: 'attack',
+      targetName: target ? target.name : null, hit
     });
     this.playCombatAnimation(atkPayload, true);
     await this.broadcastRoll(atkPayload);
 
-    const m = /^(\d+)d(\d+)/.exec(weapon.damageDice || '');
-    if (!m) return;
+    if (target) {
+      if (hit === null && opts.askHit) hit = await opts.askHit(atkTotal, atkRoll);
+      if (!hit) {
+        await new Promise(r => setTimeout(r, 700));
+        toast(`${weapon.name} rate ${target.name}…`, 'fumble');
+        return { hit: false, crit: false, damage: 0 };
+      }
+    }
     await new Promise(r => setTimeout(r, 950));
+    const crit = !!target && atkRoll === 20;
+    const damage = await this.performDamageRoll(weapon, characterName, { crit, target });
+    return { hit: true, crit, damage };
+  },
 
-    let results = rollNdX(parseInt(m[1]), parseInt(m[2]));
+  // Dégâts seuls (ou après un jet d'attaque réussi). crit = dés doublés.
+  async performDamageRoll(weapon, characterName, opts = {}) {
+    const m = /^(\d+)d(\d+)/.exec(weapon.damageDice || '');
+    if (!m) return 0;
+    const mult = opts.crit ? 2 : 1;
+    let results = rollNdX(parseInt(m[1]) * mult, parseInt(m[2]));
     let total = results.reduce((a, b) => a + b, 0) + (weapon.damageBonus || 0);
     if (weapon.bonusDice) {
       const bm = /^(\d+)d(\d+)/.exec(weapon.bonusDice);
       if (bm) {
-        const bonusResults = rollNdX(parseInt(bm[1]), parseInt(bm[2]));
+        const bonusResults = rollNdX(parseInt(bm[1]) * mult, parseInt(bm[2]));
         results = results.concat(bonusResults);
         total += bonusResults.reduce((a, b) => a + b, 0);
       }
     }
+    total = Math.max(0, total);
+    const target = opts.target || null;
     const dmgPayload = this.basePayload({
       characterName: characterName || (AppState.currentCharacter && AppState.currentCharacter.name),
-      label: `Dégâts : ${weapon.name} (${formatWeaponDamage(weapon)})`, sides: parseInt(m[2]), count: results.length, modifier: weapon.damageBonus || 0, mode: 'normal',
+      label: `Dégâts : ${weapon.name} (${formatWeaponDamage(weapon)})${opts.crit ? ' — CRITIQUE, dés doublés' : ''}${target ? ' → ' + target.name : ''}`,
+      sides: parseInt(m[2]), count: results.length, modifier: weapon.damageBonus || 0, mode: 'normal',
       results, total, natRoll: null,
-      weaponName: weapon.name, range: weapon.range || 'melee', combatPhase: 'damage'
+      weaponName: weapon.name, range: weapon.range || 'melee', combatPhase: 'damage',
+      targetName: target ? target.name : null
     });
     this.playCombatAnimation(dmgPayload, true);
     await this.broadcastRoll(dmgPayload);
+    return total;
   },
 
   playAnimationFor(data, isMine) {
@@ -262,8 +293,10 @@ const DiceTray = {
       if (data.natRoll === 1) toast(`${data.pseudo} rate lamentablement (1 naturel)…`, 'fumble');
       setTimeout(() => {
         animEl.classList.add('settled');
-        resultLine.innerHTML = `<b>${data.total}</b>`;
-        if (!isMine) toast(`${data.pseudo} attaque avec ${data.weaponName} : ${data.total} au jet d'attaque`);
+        const tag = data.hit === true ? ' <span class="hit-tag ok">Touché !</span>' : data.hit === false ? ' <span class="hit-tag ko">Raté</span>' : '';
+        resultLine.innerHTML = `<b>${data.total}</b>${tag}`;
+        if (data.targetName) zone.querySelector('.combat-label').textContent = `${data.weaponName} → ${data.targetName}`;
+        if (!isMine) toast(`${data.pseudo} attaque ${data.targetName || ''} avec ${data.weaponName} : ${data.total}${data.hit === true ? ' — touché !' : data.hit === false ? ' — raté' : ''}`);
       }, 650);
     } else {
       const dmgZone = el('div', { class: 'combat-damage-result' + critCls });
@@ -273,7 +306,7 @@ const DiceTray = {
       stage.appendChild(dmgZone);
       setTimeout(() => {
         resultLine.innerHTML = `<b>${data.total}</b> <span class="roll-detail">(${data.results.join(', ')})</span>`;
-        if (!isMine) toast(`${data.pseudo} inflige ${data.total} dégâts avec ${data.weaponName}`);
+        if (!isMine) toast(`${data.pseudo} inflige ${data.total} dégâts${data.targetName ? ' à ' + data.targetName : ''} avec ${data.weaponName}`);
       }, 350);
     }
   },
