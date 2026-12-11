@@ -255,13 +255,16 @@ const Sheet = {
     for (let i = 0; i < c.weapons.length; i++) {
       const w = c.weapons[i];
       const row = el('div', { class: 'weapon-row' });
-      row.appendChild(el('span', { class: 'weapon-range-icon' }, w.range === 'ranged' ? '🏹' : '🗡'));
+      if (w.file && w.file.type === 'image') row.appendChild(Files.thumb(w.file, 'small'));
+      else row.appendChild(el('span', { class: 'weapon-range-icon' }, w.range === 'ranged' ? '🏹' : '🗡'));
       row.appendChild(el('span', { class: 'weapon-name' }, w.name));
       row.appendChild(el('span', { class: 'weapon-damage' }, formatWeaponDamage(w)));
+      if (w.file && w.file.type !== 'image') row.appendChild(Files.thumb(w.file));
       if (owner) {
         row.appendChild(el('button', { class: 'btn small btn-primary', onclick: () => this.attackWithWeapon(w) }, '⚔ Attaquer'));
         row.appendChild(el('button', { class: 'btn small', onclick: () => this.rollDamage(w) }, 'Dégâts seuls'));
-        row.appendChild(el('button', { class: 'icon-btn', onclick: () => this.save(c => c.weapons.splice(i, 1)) }, '✕'));
+        row.appendChild(el('button', { class: 'icon-btn', title: 'Ajouter une image ou un fichier', onclick: () => this.weaponFile(i) }, '🖼'));
+        row.appendChild(el('button', { class: 'icon-btn', title: 'Supprimer', onclick: () => this.confirmRemove(w.name, c => c.weapons.splice(i, 1), w.file) }, '✕'));
       }
       wrap.appendChild(row);
     }
@@ -492,15 +495,7 @@ const Sheet = {
     body.appendChild(this.renderWeapons(c, owner));
 
     body.appendChild(el('h3', {}, 'Objets & équipement'));
-    body.appendChild(el('p', { class: 'muted' }, "Note libre : écris tout ce que ton personnage transporte, un objet par ligne."));
-    if (owner) {
-      const ta = el('textarea', { class: 'text-input inventory-textarea', rows: '12', placeholder: 'Ex:\nCorde de 15m\nRations (5 jours)\nPotion de soins x2\nGrimoire du sorcier fou (objet de quête)' });
-      ta.value = c.inventoryNotes || '';
-      this.autosaveField(ta, (c, v) => c.inventoryNotes = v);
-      body.appendChild(ta);
-    } else {
-      body.appendChild(el('div', { class: 'inventory-readonly' }, nl2br(c.inventoryNotes || '—')));
-    }
+    body.appendChild(this.renderGear(c, owner));
   },
 
   renderBackground(body, c, owner) {

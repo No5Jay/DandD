@@ -14,6 +14,7 @@ const App = {
   root: null,
   expandedCards: {},
   mapOpen: false,
+  notesOpen: false,
   onMyCharactersChange: null,
 
   async init() {
@@ -73,7 +74,9 @@ const App = {
       recent.unshift(camp.code);
       LS.set('dm_recent_tables', recent.slice(0, 12));
     }
+    Backend.rememberTable(AppState.pseudo, camp.code).catch(e => console.error('Mes tables :', e));
     this.mapOpen = false;
+    this.notesOpen = false;
     Backend.setPresence({ pseudo: AppState.pseudo, code: camp.code, color: colorForPseudo(AppState.pseudo) });
     this.renderShell();
     this.wirePresence();
@@ -95,6 +98,7 @@ const App = {
     DiceTray.destroy();
     Sheet.destroy();
     BattleMap.destroy();
+    TableNotes.destroy();
     Initiative.destroy();
   },
 
@@ -176,12 +180,17 @@ const App = {
     const grid = el('div', { class: 'char-grid', id: 'my-char-grid' });
     wrap.appendChild(grid);
 
+    wrap.appendChild(el('h2', { class: 'section-gap' }, '🏰 Mes tables'));
+    const tablesBox = el('div', { class: 'dm-table-list' }, el('p', { class: 'muted' }, 'Chargement des tables…'));
+    wrap.appendChild(tablesBox);
+
     wrap.appendChild(el('h2', { class: 'section-gap' }, 'Rejoindre ou créer une table'));
     wrap.appendChild(this.buildJoinCreateRow());
 
     mainArea.appendChild(wrap);
 
-    this.onMyCharactersChange = list => this.renderMyCharGrid(grid, list);
+    this.loadMyTables(tablesBox);
+    this.onMyCharactersChange = list => { this.renderMyCharGrid(grid, list); this.loadMyTables(tablesBox); };
     this.renderMyCharGrid(grid, AppState.myCharacters);
   },
 
@@ -247,28 +256,58 @@ const App = {
     mainArea.appendChild(layout);
 
     SecretDice.renderPanel(right);
-    this.onMyCharactersChange = list => this.renderMyCharGrid(grid, list);
+    this.loadMyTables(tablesBox);
+    this.onMyCharactersChange = list => { this.renderMyCharGrid(grid, list); this.loadMyTables(tablesBox); };
     this.renderMyCharGrid(grid, AppState.myCharacters);
-    this.loadDMTables(tablesBox);
   },
 
-  async loadDMTables(box) {
-    const byCode = {};
+  // ---------- Mes tables (joueurs et MJ) ----------
+  // On réunit : les tables déjà visitées (gardées avec le pseudo, donc sur
+  // tous les appareils), celles de mes personnages et celles que j'ai créées.
+  async loadMyTables(box) {
+    const turn = this._tablesTurn = (this._tablesTurn || 0) + 1;
+    const pseudo = AppState.pseudo;
+    const found = {}; // code -> { camp, at }
     try {
-      for (const c of await Backend.listCampaignsByDM(AppState.pseudo)) byCode[c.code] = c;
-      for (const code of LS.get('dm_recent_tables', [])) {
-        if (!byCode[code]) { const c = await Backend.getCampaign(code); if (c) byCode[code] = c; }
+      const visited = await Backend.getPlayerTables(pseudo).catch(() => ({}));
+      const created = await Backend.listCampaignsByDM(pseudo);
+      for (const c of created) found[c.code] = { camp: c, at: c.createdAt || 0 };
+      const codes = new Set([...Object.keys(visited), ...AppState.myCharacters.flatMap(c => c.codes || [])]);
+      if (isGameMaster(pseudo)) LS.get('dm_recent_tables', []).forEach(c => codes.add(c));
+      await Promise.all([...codes].map(async code => {
+        if (visited[code] && visited[code].hidden) return;
+        if (!found[code]) { const camp = await Backend.getCampaign(code); if (camp) found[code] = { camp, at: 0 }; }
+      }));
+      for (const code of Object.keys(found)) {
+        if (!visited[code]) continue;
+        if (visited[code].hidden) delete found[code]; else found[code].at = visited[code].at;
       }
-    } catch (e) { console.error(e); }
+    } catch (e) { console.error('Mes tables :', e); }
+    if (turn !== this._tablesTurn || pseudo !== AppState.pseudo) return; // une demande plus récente est en cours
     box.innerHTML = '';
-    const list = Object.values(byCode).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    if (!list.length) { box.appendChild(el('p', { class: 'muted' }, "Aucune table pour l'instant : crée-en une juste en dessous.")); return; }
-    for (const c of list) {
+    const list = Object.values(found).sort((a, b) => b.at - a.at);
+    if (!list.length) { box.appendChild(el('p', { class: 'muted' }, "Aucune table pour l'instant. Rejoins-en une avec son code : elle restera ensuite affichée ici.")); return; }
+    for (const { camp } of list) {
+      const mine = AppState.myCharacters.filter(c => (c.codes || []).includes(camp.code)).map(c => c.name);
       box.appendChild(el('div', { class: 'dm-table-item' }, [
-        el('div', {}, [el('b', {}, c.name), el('div', { class: 'muted' }, `Code : ${c.code}`)]),
-        el('button', { class: 'btn btn-primary small', onclick: () => this.enterCampaign(c) }, 'Entrer →')
+        el('div', {}, [el('b', {}, camp.name), el('div', { class: 'muted' }, `Code : ${camp.code}${mine.length ? ' · ' + mine.join(', ') : ''}`)]),
+        el('div', { class: 'table-item-actions' }, [
+          el('button', { class: 'btn btn-primary small', onclick: () => this.enterCampaign(camp) }, 'Entrer →'),
+          el('button', { class: 'icon-btn', title: 'Retirer de ma liste', onclick: () => this.confirmHideTable(camp, box) }, '✕')
+        ])
       ]));
     }
+  },
+
+  confirmHideTable(camp, box) {
+    const ov = Sheet.modal('Retirer de ta liste ?', b => {
+      b.appendChild(el('p', {}, `« ${camp.name} » ne sera plus affichée chez toi. La table n'est pas supprimée : tu peux y revenir avec le code ${camp.code}.`));
+      b.appendChild(el('button', { class: 'btn btn-primary', onclick: async () => {
+        ov.remove();
+        await Backend.rememberTable(AppState.pseudo, camp.code, true);
+        this.loadMyTables(box);
+      } }, 'Retirer'));
+    });
   },
 
   renderMyCharGrid(grid, list) {
@@ -353,6 +392,7 @@ const App = {
       el('h2', {}, 'Vue de la table'),
       el('div', { class: 'char-list-actions' }, [
         el('button', { class: 'btn', onclick: () => this.toggleMap(mapSection, isDM) }, '🗺️ Carte de combat'),
+        el('button', { class: 'btn', onclick: () => this.toggleNotes(notesSection, isDM) }, '📜 Notes de la table'),
         el('button', { class: 'btn', onclick: () => this.startImport(mainArea, AppState.campaign.code) }, '📋 Importer un personnage existant'),
         el('button', { class: 'btn btn-primary btn-glow', onclick: () => this.startWizard(mainArea, AppState.campaign.code) }, '+ Créer un personnage')
       ])
@@ -386,6 +426,12 @@ const App = {
     mainArea.appendChild(mapSection);
     if (this.mapOpen) { mapSection.classList.remove('hidden'); BattleMap.mount(document.getElementById('map-root'), AppState.campaign.code, isDM, AppState.charList); }
 
+    const notesRoot = el('div', {});
+    const notesSection = el('div', { class: 'map-section hidden' }, [el('h2', {}, '📜 Notes de la table'), notesRoot]);
+    notesSection.notesRoot = notesRoot;
+    mainArea.appendChild(notesSection);
+    if (this.notesOpen) { notesSection.classList.remove('hidden'); TableNotes.mount(notesRoot, AppState.campaign.code, isDM); }
+
     Initiative.charList = AppState.charList || [];
     Initiative.mount(initRoot, AppState.campaign.code, isDM);
 
@@ -415,6 +461,15 @@ const App = {
       mapSection.classList.add('hidden');
       BattleMap.destroy();
     }
+  },
+
+  toggleNotes(section, isDM) {
+    this.notesOpen = !this.notesOpen;
+    section.classList.toggle('hidden', !this.notesOpen);
+    if (this.notesOpen) {
+      TableNotes.mount(section.notesRoot, AppState.campaign.code, isDM);
+      section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else TableNotes.destroy();
   },
 
   renderBringRow(row, myChars) {

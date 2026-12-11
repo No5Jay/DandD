@@ -209,6 +209,17 @@ const Backend = {
     }
   },
 
+  // Réglages de la carte : image de fond, nombre de cases, quadrillage
+  async updateMapSettings(code, settings) {
+    if (this.mode === 'remote') {
+      await this.db.collection('maps').doc(code).update(settings);
+    } else {
+      const all = LS.get('local_maps', {});
+      Object.assign(all[code], settings);
+      LS.set('local_maps', all);
+    }
+  },
+
   async removeMapItem(code, kind, id) {
     if (this.mode === 'remote') {
       await this.db.collection('maps').doc(code).update({
@@ -225,13 +236,11 @@ const Backend = {
 
   async clearMap(code) {
     if (this.mode === 'remote') {
-      const snap = await this.db.collection('maps').doc(code).get();
-      const data = snap.exists ? snap.data() : {};
-      await this.db.collection('maps').doc(code).set({ cols: data.cols || 16, rows: data.rows || 10, props: {}, tokens: {} });
+      await this.db.collection('maps').doc(code).update({ props: {}, tokens: {} });
     } else {
       const all = LS.get('local_maps', {});
       const prev = all[code] || {};
-      all[code] = { cols: prev.cols || 16, rows: prev.rows || 10, props: {}, tokens: {} };
+      all[code] = { ...prev, cols: prev.cols || 16, rows: prev.rows || 10, props: {}, tokens: {} };
       LS.set('local_maps', all);
     }
   },
@@ -337,6 +346,111 @@ const Backend = {
       return snap.exists ? (snap.data().monsters || []) : [];
     }
     return LS.get('local_bestiary', {})[key] || [];
+  },
+
+  // ---------- Images et fichiers ----------
+  // Un document Firestore est limité à 1 Mo : un contenu plus gros est coupé
+  // en morceaux files/<id>, files/<id>_1, files/<id>_2…
+  async saveFile(meta, data) {
+    const SIZE = 900000;
+    const parts = [];
+    for (let i = 0; i < data.length; i += SIZE) parts.push(data.slice(i, i + SIZE));
+    if (this.mode === 'remote') {
+      const col = this.db.collection('files');
+      for (let i = 1; i < parts.length; i++) await col.doc(`${meta.id}_${i}`).set({ part: i, data: parts[i] });
+      await col.doc(meta.id).set({ ...meta, parts: parts.length, data: parts[0] || '' });
+    } else {
+      const all = LS.get('local_files', {});
+      all[meta.id] = { ...meta, data };
+      try { localStorage.setItem('local_files', JSON.stringify(all)); }
+      catch { throw new Error('Plus assez de place sur cet appareil (mode hors-ligne).'); }
+    }
+  },
+
+  async getFile(id) {
+    if (this.mode === 'remote') {
+      const col = this.db.collection('files');
+      const snap = await col.doc(id).get();
+      if (!snap.exists) return null;
+      const { data, parts } = snap.data();
+      const rest = await Promise.all(Array.from({ length: (parts || 1) - 1 }, (_, i) => col.doc(`${id}_${i + 1}`).get()));
+      if (rest.some(s => !s.exists)) return null;
+      return data + rest.map(s => s.data().data).join('');
+    }
+    const f = LS.get('local_files', {})[id];
+    return f ? f.data : null;
+  },
+
+  async deleteFile(ref) {
+    if (this.mode === 'remote') {
+      const col = this.db.collection('files');
+      const snap = await col.doc(ref.id).get();
+      if (!snap.exists) return;
+      for (let i = 1; i < (snap.data().parts || 1); i++) await col.doc(`${ref.id}_${i}`).delete();
+      await col.doc(ref.id).delete();
+    } else {
+      const all = LS.get('local_files', {});
+      delete all[ref.id];
+      LS.set('local_files', all);
+    }
+  },
+
+  // ---------- Tables d'un joueur (retrouvées sur tous ses appareils) ----------
+  playerKey(pseudo) { return 'p_' + encodeURIComponent(String(pseudo).trim()); },
+
+  async rememberTable(pseudo, code, hidden = false) {
+    const entry = { at: Date.now(), hidden };
+    if (this.mode === 'remote') {
+      await this.db.collection('players').doc(this.playerKey(pseudo)).set({ pseudo, tables: { [code]: entry } }, { merge: true });
+    } else {
+      const all = LS.get('local_players', {});
+      const key = this.playerKey(pseudo);
+      all[key] = all[key] || { pseudo, tables: {} };
+      all[key].tables[code] = entry;
+      LS.set('local_players', all);
+    }
+  },
+
+  async getPlayerTables(pseudo) {
+    if (this.mode === 'remote') {
+      const snap = await this.db.collection('players').doc(this.playerKey(pseudo)).get();
+      return snap.exists ? (snap.data().tables || {}) : {};
+    }
+    return (LS.get('local_players', {})[this.playerKey(pseudo)] || {}).tables || {};
+  },
+
+  // ---------- Notes de la table ----------
+  async saveTableNote(note) {
+    const clean = JSON.parse(JSON.stringify(note));
+    if (this.mode === 'remote') {
+      await this.db.collection('tableNotes').doc(note.id).set(clean);
+    } else {
+      const all = LS.get('local_table_notes', {});
+      all[note.id] = clean;
+      LS.set('local_table_notes', all);
+    }
+  },
+
+  async deleteTableNote(id) {
+    if (this.mode === 'remote') {
+      await this.db.collection('tableNotes').doc(id).delete();
+    } else {
+      const all = LS.get('local_table_notes', {});
+      delete all[id];
+      LS.set('local_table_notes', all);
+    }
+  },
+
+  subscribeTableNotes(code, cb) {
+    const sort = list => list.sort((a, b) => b.createdAt - a.createdAt);
+    if (this.mode === 'remote') {
+      return this.db.collection('tableNotes').where('code', '==', code).onSnapshot(
+        snap => cb(sort(snap.docs.map(d => d.data()))),
+        e => { console.error('Notes de la table :', e); cb([]); }
+      );
+    }
+    cb(sort(Object.values(LS.get('local_table_notes', {})).filter(n => n.code === code)));
+    return () => { };
   },
 
   // ---------- Jets secrets du MJ ----------

@@ -604,3 +604,53 @@ label.check-line input { width: auto; }
 .bestiary-chip.active, .bestiary-chip:hover { border-color: var(--gold); color: var(--gold-bright); }
 .init-notes { display: block; color: var(--muted, #a99); font-size: .8em; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 600px) { .bestiary-row { flex-direction: column; align-items: stretch; } .bestiary-actions { justify-content: flex-end; } }
+
+/* ---------- Images et fichiers ---------- */
+.file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+label.file-btn { display: inline-flex; align-items: center; position: relative; margin: 0; }
+.file-btn:focus-within { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(211,169,78,0.25); }
+.file-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0 14px; }
+.file-preview { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+.file-preview img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; border: 1px solid var(--gold-dim); display: block; }
+.file-thumb { padding: 0; border: 1px solid var(--gold-dim); border-radius: 8px; background: var(--bg-2); overflow: hidden; cursor: zoom-in; width: 84px; height: 84px; flex: none; color: var(--text); }
+.file-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; border: 0; border-radius: 0; }
+.file-thumb.small { width: 44px; height: 44px; }
+.file-thumb.large { width: auto; height: auto; max-width: 100%; min-width: 84px; min-height: 60px; }
+.file-thumb.large img { width: auto; height: auto; max-width: 100%; max-height: 320px; }
+.file-thumb:hover, .file-pill:hover { border-color: var(--gold-bright); }
+.file-pill { font: inherit; font-size: 0.92em; color: var(--text); background: var(--bg-2); border: 1px solid var(--panel-border); border-radius: 999px; padding: 4px 12px; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.file-viewer { position: fixed; inset: 0; z-index: 700; background: rgba(0,0,0,0.88); display: flex; align-items: center; justify-content: center; padding: 20px; cursor: zoom-out; }
+.file-viewer img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
+.file-viewer-close { position: absolute; top: 14px; right: 14px; width: 38px; height: 38px; background: var(--panel); }
+.item-file { margin-top: 8px; }
+
+/* ---------- Équipement ---------- */
+.gear-text { flex: 1; min-width: 130px; overflow-wrap: anywhere; }
+.gear-text .file-pill { margin-top: 4px; }
+.gear-qty { display: flex; align-items: center; gap: 8px; }
+.gear-qty b { min-width: 1.6em; text-align: center; }
+
+@media (max-width: 600px) { .gear-row { flex-wrap: nowrap; gap: 6px; padding: 8px; } .gear-text { min-width: 0; } .gear-row .icon-btn { flex: none; } .gear-qty { gap: 4px; } }
+
+/* ---------- Mes tables ---------- */
+.table-item-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+
+/* ---------- Notes de la table ---------- */
+.tnote-form { display: flex; flex-direction: column; gap: 8px; background: var(--bg-2); border: 1px solid var(--panel-border); border-radius: 10px; padding: 12px; margin-bottom: 16px; }
+.tnote-form .file-picker { margin: 0; }
+.tnote-form-end { display: flex; gap: 8px; flex-wrap: wrap; }
+.tnote-form-end select { flex: 1; min-width: 200px; width: auto; }
+.tnote-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 12px; align-items: start; }
+.tnote { background: var(--panel-2); border: 1px solid var(--panel-border); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+.tnote.secret { border-style: dashed; border-color: var(--gold-dim); }
+.tnote-head { display: flex; justify-content: space-between; gap: 8px; }
+.tnote-title { color: var(--gold-bright); overflow-wrap: anywhere; }
+.tnote-actions { display: flex; gap: 6px; flex: none; }
+.tnote-text { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.5; margin: 8px 0; }
+
+/* ---------- Image de la carte de combat ---------- */
+.map-zoom { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.map-bg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.map-grid { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(rgba(0,0,0,0.38) 1px, transparent 1px), linear-gradient(90deg, rgba(0,0,0,0.38) 1px, transparent 1px); }
+.map-stage.has-bg, .map-stage.no-grid { background-image: none; }
+.map-stage.no-grid .map-grid { display: none; }

@@ -165,6 +165,7 @@ function normalizeCharacter(charIn) {
   if (!char.buffs) char.buffs = [];
   if (!char.items) char.items = [];
   if (!char.spellsPrepared) char.spellsPrepared = [];
+  if (!char.gear) char.gear = gearFromNotes(char);
   if (!char.codes) char.codes = char.code ? [char.code] : [];
   char.speed = speedInMeters(char.speed);
   return char;

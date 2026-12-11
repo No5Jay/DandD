@@ -21,6 +21,7 @@ Object.assign(Sheet, {
     ]);
     card.appendChild(head);
     if (it.desc) card.appendChild(el('div', { class: 'item-desc' }, it.desc));
+    if (it.file) card.appendChild(el('div', { class: 'item-file' }, Files.thumb(it.file)));
 
     const actions = el('div', { class: 'item-actions' });
     if (it.chargesMax) {
@@ -40,12 +41,7 @@ Object.assign(Sheet, {
       actions.appendChild(spacer);
       if (it.isWeapon) actions.appendChild(el('button', { class: 'btn small btn-primary', onclick: () => this.useItem(it) }, it.chargesMax ? '⚡ Utiliser' : '⚔ Attaquer'));
       actions.appendChild(el('button', { class: 'icon-btn', title: 'Modifier', onclick: () => this.editItem(it) }, '✎'));
-      actions.appendChild(el('button', { class: 'icon-btn', title: 'Supprimer', onclick: () => {
-        const ov = this.modal('Supprimer cet objet ?', b => {
-          b.appendChild(el('p', {}, `« ${it.name} » sera retiré de ton inventaire.`));
-          b.appendChild(el('button', { class: 'btn btn-danger', onclick: () => { ov.remove(); this.save(d => d.items = d.items.filter(x => x.id !== it.id)); } }, 'Supprimer'));
-        });
-      } }, '✕'));
+      actions.appendChild(el('button', { class: 'icon-btn', title: 'Supprimer', onclick: () => this.confirmRemove(it.name, d => d.items = d.items.filter(x => x.id !== it.id), it.file) }, '✕'));
     }
     if (actions.children.length) card.appendChild(actions);
     return card;
@@ -106,6 +102,8 @@ Object.assign(Sheet, {
       desc.value = it.desc || '';
       body.appendChild(el('label', {}, ['Nom', name]));
       body.appendChild(el('label', {}, ['Description', desc]));
+      const pick = Files.picker(it.file);
+      body.appendChild(pick.root);
 
       const isWeapon = el('input', { type: 'checkbox' });
       isWeapon.checked = !!it.isWeapon;
@@ -146,24 +144,27 @@ Object.assign(Sheet, {
       wzone.appendChild(azone);
       body.appendChild(wzone);
 
-      body.appendChild(el('button', { class: 'btn btn-primary', onclick: () => {
+      const saveBtn = el('button', { class: 'btn btn-primary', onclick: () => Files.busy(saveBtn, async () => {
         if (!name.value.trim()) { toast('Donne un nom à l\'objet.', 'warn'); return; }
         if (isWeapon.checked && !/^\d+d\d+$/i.test(dice.value.trim())) { toast('Les dés doivent être au format « 1d6 ».', 'warn'); return; }
         const max = isWeapon.checked && hasCharges.checked ? Math.max(1, Math.min(20, parseInt(chargesMax.value) || 1)) : null;
+        const file = await pick.commit();
         const next = {
-          ...it, id: it.id || uid(), name: name.value.trim(), desc: desc.value.trim(),
+          ...it, file, id: it.id || uid(), name: name.value.trim(), desc: desc.value.trim(),
           isWeapon: isWeapon.checked, damageDice: dice.value.trim().toLowerCase(), damageType: type.value, range: range.value,
           damageBonus: parseInt(dmgBonus.value) || 0, attackRoll: atkRoll.checked, attackBonus: parseInt(atkBonus.value) || 0,
           chargesMax: max, perCharge: perCharge.checked,
           charges: max ? (existing && existing.chargesMax ? Math.min(existing.charges, max) : max) : 0
         };
-        this.save(d => {
+        await this.save(d => {
           d.items = d.items || [];
           const i = d.items.findIndex(x => x.id === next.id);
           if (i >= 0) d.items[i] = next; else d.items.push(next);
         });
+        pick.cleanup(file);
         overlay.remove();
-      } }, existing ? 'Enregistrer' : 'Ajouter à mon inventaire'));
+      }) }, existing ? 'Enregistrer' : 'Ajouter à mon inventaire');
+      body.appendChild(saveBtn);
       setTimeout(() => name.focus(), 50);
     });
   }

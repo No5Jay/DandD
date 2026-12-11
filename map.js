@@ -18,7 +18,7 @@ const PROP_TYPES = {
 const BattleMap = {
   code: null, map: null, unsub: null,
   armedProp: null, eraseMode: false,
-  cellSize: 42,
+  cellSize: LS.get('map_cell', 42),
   isDM: false,
 
   mount(root, code, isDM, charList) {
@@ -73,6 +73,8 @@ const BattleMap = {
 
   render() {
     if (!this.root || !this.map) return;
+    const old = this.root.querySelector('.map-stage-wrap');
+    const scroll = old ? [old.scrollLeft, old.scrollTop] : null;
     this.root.innerHTML = '';
     const wrap = el('div', { class: 'battlemap' });
 
@@ -88,23 +90,33 @@ const BattleMap = {
       palette.appendChild(eraseBtn);
       wrap.appendChild(palette);
       wrap.appendChild(el('div', { class: 'map-toolbar-actions' }, [
+        el('button', { class: 'btn small btn-primary', onclick: () => this.openSettings() }, '🖼 Image et grille'),
         el('button', { class: 'btn small', onclick: () => this.addMonster() }, '+ Monstre / PNJ'),
         el('button', { class: 'btn small btn-danger', onclick: () => this.confirmClear() }, 'Effacer la carte'),
         el('span', { class: 'muted map-hint' }, this.armedProp ? `Clique sur la carte pour poser : ${PROP_TYPES[this.armedProp].label}` : (this.eraseMode ? 'Clique sur un décor pour le retirer' : ''))
       ]));
     }
 
+    wrap.appendChild(el('div', { class: 'map-zoom' }, [
+      el('span', { class: 'muted' }, 'Zoom'),
+      el('button', { class: 'icon-btn', title: 'Réduire', onclick: () => this.zoom(-8) }, '−'),
+      el('button', { class: 'icon-btn', title: 'Agrandir', onclick: () => this.zoom(8) }, '+')
+    ]));
+
     const stageWrap = el('div', { class: 'map-stage-wrap' });
     const stage = el('div', {
-      class: 'map-stage',
+      class: 'map-stage' + (this.map.bg ? ' has-bg' : '') + (this.map.showGrid === false ? ' no-grid' : ''),
       style: `width:${this.map.cols * this.cellSize}px; height:${this.map.rows * this.cellSize}px; background-size:${this.cellSize}px ${this.cellSize}px;`
     });
     stage.addEventListener('click', (e) => this.onStageClick(e, stage));
+    this.addBackground(stage);
+    // Après un changement de grille, rien ne reste coincé hors de la carte
+    const at = p => ({ x: Math.min(p.x, this.map.cols - 1) * this.cellSize, y: Math.min(p.y, this.map.rows - 1) * this.cellSize });
 
     for (const [id, p] of Object.entries(this.map.props || {})) {
       const propEl = el('div', {
         class: 'map-prop', title: PROP_TYPES[p.type] ? PROP_TYPES[p.type].label : p.type,
-        style: `left:${p.x * this.cellSize}px; top:${p.y * this.cellSize}px; width:${this.cellSize}px; height:${this.cellSize}px;`,
+        style: `left:${at(p).x}px; top:${at(p).y}px; width:${this.cellSize}px; height:${this.cellSize}px;`,
         html: PROP_TYPES[p.type] ? PROP_TYPES[p.type].svg : ''
       });
       propEl.addEventListener('click', (e) => {
@@ -122,7 +134,7 @@ const BattleMap = {
       const char = t.kind === 'pc' ? (AppState.charList || []).find(c => c.id === t.characterId) : null;
       const tokenEl = el('div', {
         class: 'map-token' + (t.kind === 'pc' ? ' pc' : ' npc') + (canMove ? ' movable' : ''),
-        style: `left:${t.x * this.cellSize}px; top:${t.y * this.cellSize}px; width:${this.cellSize - 6}px; height:${this.cellSize - 6}px; background:${t.color || '#888'};`,
+        style: `left:${at(t).x}px; top:${at(t).y}px; width:${this.cellSize - 6}px; height:${this.cellSize - 6}px; background:${t.color || '#888'};`,
         title: (char ? char.name : t.name) || ''
       });
       tokenEl.appendChild(el('span', {}, t.label || '?'));
@@ -149,6 +161,69 @@ const BattleMap = {
     stageWrap.appendChild(stage);
     wrap.appendChild(stageWrap);
     this.root.appendChild(wrap);
+    if (scroll) { stageWrap.scrollLeft = scroll[0]; stageWrap.scrollTop = scroll[1]; }
+  },
+
+  zoom(delta) {
+    this.cellSize = Math.max(18, Math.min(90, this.cellSize + delta));
+    LS.set('map_cell', this.cellSize);
+    this.render();
+  },
+
+  // L'image est gardée d'un affichage à l'autre : pas de clignotement quand un pion bouge
+  addBackground(stage) {
+    const bg = this.map.bg;
+    if (!bg) { this.bgImg = null; return; }
+    if (!this.bgImg || this.bgImg.dataset.fid !== bg.id) {
+      const img = this.bgImg = el('img', { class: 'map-bg', alt: 'Carte', draggable: 'false' });
+      img.dataset.fid = bg.id;
+      Files.url(bg).then(src => { img.src = src; }).catch(e => { console.error(e); toast("L'image de la carte n'a pas pu être chargée.", 'warn'); });
+    }
+    stage.appendChild(this.bgImg);
+    stage.appendChild(el('div', { class: 'map-grid', style: `background-size:${this.cellSize}px ${this.cellSize}px;` }));
+  },
+
+  // Fenêtre du MJ : image de fond, nombre de cases, quadrillage
+  openSettings() {
+    const m = this.map;
+    const overlay = Sheet.modal('🖼 Image et grille de la carte', body => {
+      body.appendChild(el('p', { class: 'muted' }, 'Choisis une image de carte (JPG ou PNG) : elle remplace le fond vert pour tous les joueurs. Les décors et les pions se posent par-dessus.'));
+      let ratio = m.bg && m.bg.w ? m.bg.h / m.bg.w : null;
+      const cols = el('input', { type: 'number', min: '4', max: '60', value: String(m.cols) });
+      const rows = el('input', { type: 'number', min: '4', max: '60', value: String(m.rows) });
+      const rowsLabel = el('label', {}, ['Nombre de cases en hauteur', rows]);
+      const hint = el('p', { class: 'muted' }, "La hauteur est calculée toute seule pour ne pas déformer l'image. Si ta carte a déjà des cases dessinées, compte celles de la largeur et mets ce nombre.");
+      const num = (i, d) => Math.max(4, Math.min(60, parseInt(i.value) || d));
+      const refresh = () => { rowsLabel.classList.toggle('hidden', !!ratio); hint.classList.toggle('hidden', !ratio); };
+      const pick = Files.picker(m.bg, { kind: 'map', imagesOnly: true, onPick: async f => {
+        ratio = null;
+        if (f) {
+          const u = URL.createObjectURL(f);
+          try { const img = await Files.loadImage(u); ratio = img.naturalHeight / img.naturalWidth; if (!m.bg) cols.value = '24'; }
+          catch (e) { toast(e.message, 'warn'); }
+          URL.revokeObjectURL(u);
+        }
+        refresh();
+      } });
+      const grid = el('input', { type: 'checkbox' });
+      grid.checked = m.showGrid !== false;
+      body.appendChild(pick.root);
+      body.appendChild(el('label', {}, ['Nombre de cases en largeur', cols]));
+      body.appendChild(rowsLabel);
+      body.appendChild(hint);
+      body.appendChild(el('label', { class: 'check-line' }, [grid, ' Afficher le quadrillage']));
+      refresh();
+      const btn = el('button', { class: 'btn btn-primary', onclick: () => Files.busy(btn, async () => {
+        const bg = await pick.commit();
+        const c = num(cols, m.cols);
+        const r = bg && bg.w ? Math.max(1, Math.round(c * bg.h / bg.w)) : num(rows, m.rows);
+        await Backend.updateMapSettings(this.code, { bg: bg || null, cols: c, rows: r, showGrid: grid.checked });
+        pick.cleanup(bg);
+        overlay.remove();
+        this.refreshIfLocal();
+      }) }, 'Enregistrer');
+      body.appendChild(btn);
+    });
   },
 
   onStageClick(e, stage) {
@@ -218,7 +293,7 @@ const BattleMap = {
 
   confirmClear() {
     const overlay = Sheet.modal('Effacer la carte ?', body => {
-      body.appendChild(el('p', {}, 'Tous les décors et jetons de cette carte seront retirés. Cette action est irréversible.'));
+      body.appendChild(el('p', {}, 'Tous les décors et jetons de cette carte seront retirés. L\'image de fond reste en place. Cette action est irréversible.'));
       body.appendChild(el('button', {
         class: 'btn btn-danger', onclick: () => {
           Backend.clearMap(this.code).then(() => this.refreshIfLocal());
