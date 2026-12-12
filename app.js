@@ -293,20 +293,51 @@ const App = {
         el('div', {}, [el('b', {}, camp.name), el('div', { class: 'muted' }, `Code : ${camp.code}${mine.length ? ' · ' + mine.join(', ') : ''}`)]),
         el('div', { class: 'table-item-actions' }, [
           el('button', { class: 'btn btn-primary small', onclick: () => this.enterCampaign(camp) }, 'Entrer →'),
-          el('button', { class: 'icon-btn', title: 'Retirer de ma liste', onclick: () => this.confirmHideTable(camp, box) }, '✕')
+          el('button', { class: 'icon-btn', title: 'Retirer ou supprimer', onclick: () => this.tableRemoveDialog(camp, box) }, '✕')
         ])
       ]));
     }
   },
 
-  confirmHideTable(camp, box) {
-    const ov = Sheet.modal('Retirer de ta liste ?', b => {
-      b.appendChild(el('p', {}, `« ${camp.name} » ne sera plus affichée chez toi. La table n'est pas supprimée : tu peux y revenir avec le code ${camp.code}.`));
+  // ✕ : masquer la table chez moi ou, pour son créateur et le MJ, la supprimer
+  tableRemoveDialog(camp, box) {
+    const canDelete = camp.dm === AppState.pseudo || isGameMaster(AppState.pseudo);
+    const ov = Sheet.modal(`Table « ${camp.name} »`, b => {
+      b.appendChild(el('p', {}, `Retirer de ma liste : la table n'est plus affichée chez toi, mais elle existe toujours. Tu peux y revenir avec le code ${camp.code}.`));
       b.appendChild(el('button', { class: 'btn btn-primary', onclick: async () => {
         ov.remove();
         await Backend.rememberTable(AppState.pseudo, camp.code, true);
         this.loadMyTables(box);
-      } }, 'Retirer'));
+      } }, 'Retirer de ma liste'));
+      if (!canDelete) { b.appendChild(el('p', { class: 'muted section-gap' }, `Seuls ${camp.dm} (qui a créé la table) et le MJ peuvent la supprimer pour tout le monde.`)); return; }
+      b.appendChild(el('p', { class: 'section-gap' }, 'Supprimer la table : elle disparaît pour tous les joueurs, définitivement.'));
+      b.appendChild(el('button', { class: 'btn btn-danger', onclick: () => { ov.remove(); this.confirmDeleteTable(camp, box); } }, '🗑 Supprimer pour tout le monde…'));
+    });
+  },
+
+  async confirmDeleteTable(camp, box) {
+    let chars;
+    try { chars = await Backend.listTableCharacters(camp.code); }
+    catch (e) { console.error(e); toast('Impossible de vérifier cette table. Réessaie.', 'warn'); return; }
+    const ov = Sheet.modal(`Supprimer « ${camp.name} » ?`, b => {
+      b.appendChild(el('p', {}, 'La carte de combat, l\'ordre d\'initiative, les jets de dés et les notes de cette table seront effacés pour tout le monde. On ne peut pas revenir en arrière.'));
+      const btn = el('button', { class: 'btn btn-danger', onclick: () => Files.busy(btn, async () => {
+        await Backend.deleteCampaign(camp.code);
+        LS.set('dm_recent_tables', LS.get('dm_recent_tables', []).filter(c => c !== camp.code));
+        ov.remove();
+        toast(`Table « ${camp.name} » supprimée.`, 'success');
+        if (Backend.mode === 'local') Backend.subscribeMyCharacters(AppState.pseudo, list => { AppState.myCharacters = list; if (this.onMyCharactersChange) this.onMyCharactersChange(list); });
+        else this.loadMyTables(box);
+      }) }, 'Supprimer définitivement');
+      if (chars.length) {
+        // Table utilisée : on demande le code pour éviter une fausse manœuvre
+        b.appendChild(el('p', {}, [el('b', {}, `⚠ ${chars.length} personnage${chars.length > 1 ? 's' : ''} sur cette table : `), `${chars.map(c => c.name).join(', ')}. Les fiches sont gardées.`]));
+        const input = el('input', { type: 'text', class: 'text-input', maxlength: '5', autocomplete: 'off' });
+        btn.disabled = true;
+        input.addEventListener('input', () => { btn.disabled = input.value.trim().toUpperCase() !== camp.code; });
+        b.appendChild(el('label', {}, [`Pour confirmer, écris le code ${camp.code}`, input]));
+      }
+      b.appendChild(btn);
     });
   },
 

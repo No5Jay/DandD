@@ -419,6 +419,56 @@ const Backend = {
     return (LS.get('local_players', {})[this.playerKey(pseudo)] || {}).tables || {};
   },
 
+  // Personnages amenés sur une table (une seule lecture, sans abonnement)
+  async listTableCharacters(code) {
+    if (this.mode === 'remote') {
+      const snap = await this.db.collection('characters').where('codes', 'array-contains', code).get();
+      return snap.docs.map(d => d.data());
+    }
+    return Object.values(LS.get('local_characters', {})).filter(c => (c.codes || []).includes(code));
+  },
+
+  // Supprime une table pour tout le monde : carte, combat, jets, notes et
+  // leurs images. Les personnages sont gardés, juste détachés de la table.
+  // La table elle-même part en dernier : en cas de coupure, on peut relancer.
+  async deleteCampaign(code) {
+    if (this.mode === 'remote') {
+      const db = this.db;
+      const [map, notes, rolls, chars] = await Promise.all([
+        db.collection('maps').doc(code).get(),
+        db.collection('tableNotes').where('code', '==', code).get(),
+        db.collection('rolls').where('code', '==', code).get(),
+        db.collection('characters').where('codes', 'array-contains', code).get()
+      ]);
+      const files = notes.docs.map(d => d.data().file).filter(Boolean);
+      if (map.exists && map.data().bg) files.push(map.data().bg);
+      for (const f of files) await this.deleteFile(f);
+      for (const d of chars.docs) await d.ref.update({ codes: firebase.firestore.FieldValue.arrayRemove(code) });
+      const refs = [...notes.docs, ...rolls.docs].map(d => d.ref);
+      refs.push(db.collection('maps').doc(code), db.collection('initiative').doc(code));
+      for (let i = 0; i < refs.length; i += 400) {
+        const batch = db.batch();
+        refs.slice(i, i + 400).forEach(r => batch.delete(r));
+        await batch.commit();
+      }
+      await db.collection('campaigns').doc(code).delete();
+      return;
+    }
+    const notes = LS.get('local_table_notes', {}), maps = LS.get('local_maps', {}), chars = LS.get('local_characters', {});
+    const files = Object.values(notes).filter(n => n.code === code).map(n => n.file).filter(Boolean);
+    if (maps[code] && maps[code].bg) files.push(maps[code].bg);
+    for (const f of files) await this.deleteFile(f);
+    for (const id of Object.keys(notes)) if (notes[id].code === code) delete notes[id];
+    LS.set('local_table_notes', notes);
+    for (const c of Object.values(chars)) c.codes = (c.codes || []).filter(x => x !== code);
+    LS.set('local_characters', chars);
+    for (const key of ['local_maps', 'local_initiative', 'local_rolls', 'local_campaigns']) {
+      const all = LS.get(key, {});
+      delete all[code];
+      LS.set(key, all);
+    }
+  },
+
   // ---------- Notes de la table ----------
   async saveTableNote(note) {
     const clean = JSON.parse(JSON.stringify(note));
